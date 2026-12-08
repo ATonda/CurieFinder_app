@@ -110,6 +110,14 @@ class RaysidBleManager(
         rxCharacteristic = null
     }
 
+    /** Chyba během navazování spojení — zavřít GATT a ohlásit odpojení (na hlavním vlákně). */
+    private fun failAndClose(reason: String) {
+        mainHandler.post {
+            disconnect()
+            onDisconnect(reason)
+        }
+    }
+
     private fun startProcessing() {
         isProcessing = true
         processingHandler?.post(object : Runnable {
@@ -142,9 +150,11 @@ class RaysidBleManager(
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.e(TAG, "✗ Disconnected from Raysid")
-                    isReady = false
-                    isProcessing = false
-                    mainHandler.post { onDisconnect("Raysid odpojen") }
+                    // Uzavřít GATT klienta i timery — jinak po několika výpadcích GATT error 133
+                    mainHandler.post {
+                        disconnect()
+                        onDisconnect("Raysid odpojen")
+                    }
                 }
             }
         }
@@ -153,7 +163,7 @@ class RaysidBleManager(
             Log.e(TAG, "onServicesDiscovered: status=$status")
 
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onDisconnect("Service discovery failed")
+                failAndClose("Service discovery failed")
                 return
             }
 
@@ -164,7 +174,7 @@ class RaysidBleManager(
 
             if (targetService == null) {
                 Log.e(TAG, "Raysid service not found!")
-                onDisconnect("Raysid service not found")
+                failAndClose("Raysid service not found")
                 return
             }
 
@@ -173,7 +183,7 @@ class RaysidBleManager(
 
             if (txCharacteristic == null || rxCharacteristic == null) {
                 Log.e(TAG, "Characteristics not found!")
-                onDisconnect("Characteristics not found")
+                failAndClose("Characteristics not found")
                 return
             }
 
@@ -194,7 +204,7 @@ class RaysidBleManager(
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 onReady()
             } else {
-                onDisconnect("Failed to enable notifications")
+                failAndClose("Failed to enable notifications")
             }
         }
 
@@ -398,7 +408,8 @@ class RaysidBleManager(
                 break
             }
 
-            if (newCps < 0 || newCps > 2000) return
+            // Horní limit zrušen (v1.4.2) — na silných anomáliích se data nesmí zahazovat
+            if (newCps < 0) return
 
             // Detekce skoku pro rychlejší reakci
             if (lastRawCps > 0 && Math.abs(newCps - lastRawCps) / lastRawCps > JUMP_THRESHOLD) {

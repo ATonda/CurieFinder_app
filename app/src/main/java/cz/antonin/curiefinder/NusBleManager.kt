@@ -109,6 +109,13 @@ class NusBleManager(
         gatt = null
     }
 
+    /** Chyba během navazování spojení (discovery / CCCD) — zavřít GATT, jinak zůstane otevřený klient. */
+    private fun failAndClose(reason: String) {
+        Log.w(TAG, "$reason — zavírám GATT")
+        disconnect()
+        onDisconnect(reason)
+    }
+
     fun isConnected() = connected
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -151,16 +158,16 @@ class NusBleManager(
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onDisconnect("NUS: discovery chyba ($status)"); return
+                failAndClose("NUS: discovery chyba ($status)"); return
             }
             val txChar = gatt.getService(NUS_SERVICE_UUID)?.getCharacteristic(NUS_TX_UUID)
             if (txChar == null) {
-                onDisconnect("NUS: TX charakteristika nenalezena — zařízení nepodporuje NUS"); return
+                failAndClose("NUS: TX charakteristika nenalezena — zařízení nepodporuje NUS"); return
             }
             gatt.setCharacteristicNotification(txChar, true)
             val cccd = txChar.getDescriptor(CCCD_UUID)
             if (cccd == null) {
-                onDisconnect("NUS: CCCD nenalezen"); return
+                failAndClose("NUS: CCCD nenalezen"); return
             }
             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             gatt.writeDescriptor(cccd)
@@ -169,7 +176,7 @@ class NusBleManager(
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onDisconnect("NUS: CCCD selhal ($status)"); return
+                failAndClose("NUS: CCCD selhal ($status)"); return
             }
             connected = true
             reconnectEnabled = true   // od teď povolíme auto-reconnect při výpadku

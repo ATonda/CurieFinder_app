@@ -40,6 +40,14 @@ class MainActivity : AppCompatActivity() {
     // Zápisy heat oblastí (saveROI/deleteROI) jedním vláknem v pořadí volání — dřív každý zápis
     // vlastní thread{}, takže pozdější zápis mohl doběhnout dřív a starší obsah ho přepsal
     private val roiIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // Jedna fronta pro všechny zápisy CSV (saveCSV, appendCSV, deleteCSV) — dávky logu se
+    // zapisují v pořadí volání a mazání nepředběhne rozpracovaný zápis
+    private val csvIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** Počká na dokončení zápisů ve frontě CSV (max 10 s) — před čtením velikostí / obsahu. */
+    private fun csvBarrier() {
+        try { csvIo.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+    }
     private var jankMonitorRunning = false
     private var appStartElapsedMs = 0L
     private var lastFrameNanos = 0L
@@ -97,22 +105,24 @@ class MainActivity : AppCompatActivity() {
         jankMonitorRunning = false
     }
 
+    /** Bezpečný JS řetězcový literál (uvozovky, apostrofy, zpětná lomítka, konce řádků). */
+    private fun jsStr(s: String): String = org.json.JSONObject.quote(s)
+
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 CurieService.BROADCAST_DATA -> {
                     val line = intent.getStringExtra(CurieService.EXTRA_DATA) ?: return
-                    val escaped = line.replace("\"", "\\\"")
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieData(\"$escaped\")", null)
+                        webView.evaluateJavascript("window.onCurieData(${jsStr(line)})", null)
                     }
                 }
                 CurieService.BROADCAST_CONNECTED -> {
                     val typ  = intent.getStringExtra(CurieService.EXTRA_TYPE) ?: "BT"
                     val dname = (intent.getStringExtra(CurieService.EXTRA_DEVICE_NAME) ?: "")
-                        .replace("'", "").replace("\n", " ")
+                        .replace("\n", " ")
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieConnected('$typ','$dname')", null)
+                        webView.evaluateJavascript("window.onCurieConnected(${jsStr(typ)},${jsStr(dname)})", null)
                     }
                 }
                 CurieService.BROADCAST_ERROR -> {
@@ -121,14 +131,14 @@ class MainActivity : AppCompatActivity() {
                         when {
                             msg.startsWith("BT_SELECT:") -> {
                                 val devices = msg.removePrefix("BT_SELECT:")
-                                webView.evaluateJavascript("window.onBtDeviceSelect('$devices')", null)
+                                webView.evaluateJavascript("window.onBtDeviceSelect(${jsStr(devices)})", null)
                             }
                             msg.startsWith("BT_NOTFOUND:") -> {
                                 val name = msg.removePrefix("BT_NOTFOUND:")
                                 webView.evaluateJavascript("window.onBtDeviceSelect('')", null)
-                                webView.evaluateJavascript("window.onCurieError('Zařízení $name nebylo nalezeno mezi spárovanými')", null)
+                                webView.evaluateJavascript("window.onCurieError(${jsStr("Zařízení $name nebylo nalezeno mezi spárovanými")})", null)
                             }
-                            else -> webView.evaluateJavascript("window.onCurieError('$msg')", null)
+                            else -> webView.evaluateJavascript("window.onCurieError(${jsStr(msg)})", null)
                         }
                     }
                 }
@@ -161,15 +171,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 CurieService.BROADCAST_ROVER_STATE -> {
                     val json = intent.getStringExtra(CurieService.EXTRA_JSON) ?: return
-                    val escaped = json.replace("\\", "\\\\").replace("\"", "\\\"")
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onRoverState && window.onRoverState(\"$escaped\")", null)
+                        webView.evaluateJavascript("window.onRoverState && window.onRoverState(${jsStr(json)})", null)
                     }
                 }
                 CurieService.BROADCAST_GPS_ERROR -> {
                     val msg = intent.getStringExtra(CurieService.EXTRA_MSG) ?: ""
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieGPSError('$msg')", null)
+                        webView.evaluateJavascript("window.onCurieGPSError(${jsStr(msg)})", null)
                     }
                 }
                 CurieService.BROADCAST_SAVE_LOG -> {
@@ -181,9 +190,8 @@ class MainActivity : AppCompatActivity() {
                     val name = intent.getStringExtra("wiz_name") ?: return
                     val addr = intent.getStringExtra("wiz_addr") ?: ""
                     val rssi = intent.getIntExtra("wiz_rssi", -99)
-                    val safeName = name.replace("\"", "\\\"")
                     runOnUiThread {
-                        webView.evaluateJavascript("if(window._wizOnBleScan) window._wizOnBleScan(\"$safeName\",\"$addr\",$rssi)", null)
+                        webView.evaluateJavascript("if(window._wizOnBleScan) window._wizOnBleScan(${jsStr(name)},${jsStr(addr)},$rssi)", null)
                     }
                 }
                 ACTION_USB_PERMISSION -> {
@@ -382,18 +390,17 @@ class MainActivity : AppCompatActivity() {
                 notifyMediaScanner(java.io.File(targetDir, filename))
                 try { backupFile(filename, String(content, Charsets.UTF_8)) } catch (_: Exception) {}
 
-                val safeFilename = filename.replace("'", "")
                 val deadline = System.currentTimeMillis() + 10000L
                 while (!_pageFinished && System.currentTimeMillis() < deadline) { Thread.sleep(200) }
                 Thread.sleep(800)
                 runOnUiThread {
-                    webView.evaluateJavascript("window.onCurieImported && window.onCurieImported('$safeFilename', true)", null)
+                    webView.evaluateJavascript("window.onCurieImported && window.onCurieImported(${jsStr(filename)}, true)", null)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "handleIncomingIntent error: ${e.message}")
-                val msg = e.message?.replace("'", "") ?: "chyba"
+                val msg = e.message ?: "chyba"
                 runOnUiThread {
-                    webView.evaluateJavascript("window.onCurieError && window.onCurieError('Import: $msg')", null)
+                    webView.evaluateJavascript("window.onCurieError && window.onCurieError(${jsStr("Import: $msg")})", null)
                 }
             }
         }
@@ -431,13 +438,13 @@ class MainActivity : AppCompatActivity() {
                         notifyMediaScanner(java.io.File(targetDir, filename))
                         backupFile(filename, String(content, Charsets.UTF_8))
                         runOnUiThread {
-                            webView.evaluateJavascript("window.onCurieImported('$filename')", null)
+                            webView.evaluateJavascript("window.onCurieImported(${jsStr(filename)})", null)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "importCSV error: ${e.message}")
-                        val msg = e.message?.replace("'", "") ?: "Chyba importu"
+                        val msg = e.message ?: "Chyba importu"
                         runOnUiThread {
-                            webView.evaluateJavascript("window.onCurieError('$msg')", null)
+                            webView.evaluateJavascript("window.onCurieError(${jsStr(msg)})", null)
                         }
                     }
                 }
@@ -719,15 +726,8 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun startGPS() {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val hasBg = ContextCompat.checkSelfPermission(
-                    this@MainActivity, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!hasBg) {
-                    runOnUiThread { openLocationSettings() }
-                    return
-                }
-            }
+            // Foreground služba s typem location stačí i na pozadí — oprávnění "na pozadí"
+            // není potřeba, nastavení se už neotevírá. Bez oprávnění k poloze služba pošle GPS chybu.
             sendToService(CurieService.ACTION_START_GPS)
         }
 
@@ -738,6 +738,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun listCSV(): String {
+            csvBarrier()
             return try {
                 val root = rootDir()
                 val files = mutableListOf<String>()
@@ -756,6 +757,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun listCSVWithSizes(): String {
+            csvBarrier()
             return try {
                 val root = rootDir()
                 val allFiles = mutableListOf<java.io.File>()
@@ -774,6 +776,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun readCSV(filename: String): String {
+            csvBarrier()
             return try {
                 val root = rootDir()
                 // Prohledat všechny možné složky — pořadí: root, logs, layers, heat, tmp
@@ -794,6 +797,15 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun deleteCSV(filenamesJson: String) {
+            // Ve frontě za rozpracovanými zápisy; volání zůstává synchronní (čeká na dokončení)
+            try {
+                csvIo.submit { deleteCSVNow(filenamesJson) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                Log.e(TAG, "deleteCSV queue error: ${e.message}")
+            }
+        }
+
+        private fun deleteCSVNow(filenamesJson: String) {
             try {
                 val root = rootDir()
                 val filenames = org.json.JSONArray(filenamesJson)
@@ -868,7 +880,7 @@ class MainActivity : AppCompatActivity() {
                     notifyMediaScanner(java.io.File(heatDir, filename))
                     backupFile(filename, data)
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieSaved && window.onCurieSaved('$filename')", null)
+                        webView.evaluateJavascript("window.onCurieSaved && window.onCurieSaved(${jsStr(filename)})", null)
                     }
                 } catch (e: Exception) { Log.e(TAG, "saveROI error: ${e.message}") }
             }
@@ -1162,16 +1174,16 @@ class MainActivity : AppCompatActivity() {
                     val safeNameFinal = safeName
                     runOnUiThread {
                         webView.evaluateJavascript(
-                            "window.onOfflineDownloadDone && window.onOfflineDownloadDone('${safeNameFinal}', $dlFinal, $failFinal)",
+                            "window.onOfflineDownloadDone && window.onOfflineDownloadDone(${jsStr(safeNameFinal)}, $dlFinal, $failFinal)",
                             null
                         )
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "downloadTiles error: ${e.message}")
-                    val msg = e.message?.replace("'", "") ?: "chyba"
+                    val msg = e.message ?: "chyba"
                     runOnUiThread {
                         webView.evaluateJavascript(
-                            "window.onCurieError && window.onCurieError('Offline stažení: $msg')",
+                            "window.onCurieError && window.onCurieError(${jsStr("Offline stažení: $msg")})",
                             null
                         )
                     }
@@ -1271,13 +1283,13 @@ class MainActivity : AppCompatActivity() {
                         } catch (e: Exception) {
                             Log.e(TAG, "shareImage error: ${e.message}")
                         }
-                        webView.evaluateJavascript("window.onCurieSaved && window.onCurieSaved('$filename')", null)
+                        webView.evaluateJavascript("window.onCurieSaved && window.onCurieSaved(${jsStr(filename)})", null)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "saveImage error: ${e.message}")
-                    val msg = e.message?.replace("'", "") ?: "Chyba uložení"
+                    val msg = e.message ?: "Chyba uložení"
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieError && window.onCurieError('$msg')", null)
+                        webView.evaluateJavascript("window.onCurieError && window.onCurieError(${jsStr(msg)})", null)
                     }
                 }
             }
@@ -1329,15 +1341,15 @@ class MainActivity : AppCompatActivity() {
                                     Log.e(TAG, "captureMap share error: ${e.message}")
                                 }
                                 webView.evaluateJavascript(
-                                    "window.onCurieSaved && window.onCurieSaved('$filename')", null
+                                    "window.onCurieSaved && window.onCurieSaved(${jsStr(filename)})", null
                                 )
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "captureMap save error: ${e.message}")
-                            val msg = e.message?.replace("'", "") ?: "Chyba uložení"
+                            val msg = e.message ?: "Chyba uložení"
                             runOnUiThread {
                                 webView.evaluateJavascript(
-                                    "window.onCurieError && window.onCurieError('$msg')", null
+                                    "window.onCurieError && window.onCurieError(${jsStr(msg)})", null
                                 )
                             }
                         }
@@ -1350,22 +1362,29 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun saveCSV(data: String, filename: String) {
-            thread {
+            csvIo.execute {
                 try {
                     val root = rootDir()
                     val dir = getDirForFile(root, filename)
-                    java.io.File(dir, filename).writeText(data)
+                    // Atomicky: zápis do .tmp a přejmenování — při pádu zůstane starý soubor celý
+                    val target = java.io.File(dir, filename)
+                    val tmp = java.io.File(dir, ".$filename.tmp")
+                    tmp.writeText(data)
+                    if (!tmp.renameTo(target)) {
+                        target.delete()
+                        if (!tmp.renameTo(target)) throw java.io.IOException("rename $filename selhal")
+                    }
                     Log.d(TAG, "CSV saved: $filename to ${dir.path}")
                     notifyMediaScanner(java.io.File(dir, filename))
                     backupFile(filename, data)
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieSaved('$filename')", null)
+                        webView.evaluateJavascript("window.onCurieSaved(${jsStr(filename)})", null)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "CSV save error: ${e.message}")
-                    val msg = e.message?.replace("'", "") ?: "Chyba ulozeni"
+                    val msg = e.message ?: "Chyba ulozeni"
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onCurieError('$msg')", null)
+                        webView.evaluateJavascript("window.onCurieError(${jsStr(msg)})", null)
                     }
                 }
             }
@@ -1511,7 +1530,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun appendCSV(line: String, filename: String) {
-            thread {
+            csvIo.execute {
                 try {
                     val root = rootDir()
                     val dir = getDirForFile(root, filename)
@@ -1695,7 +1714,15 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Aplikace na pozadí — zapsat buffer logu (log běží dál)
+        try { webView.evaluateJavascript("if(window.cfFlushLog) window.cfFlushLog();", null) } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        // Zavření / swipe — uložit rozpracovaný log a RAM zálohu trasy, dokud WebView běží
+        try { webView.evaluateJavascript("if(window.autoSaveLog) window.autoSaveLog();", null) } catch (_: Exception) {}
         super.onDestroy()
         stopFrameMonitor()
         try { LocalBroadcastManager.getInstance(this).unregisterReceiver(serviceReceiver) } catch (_: Exception) {}

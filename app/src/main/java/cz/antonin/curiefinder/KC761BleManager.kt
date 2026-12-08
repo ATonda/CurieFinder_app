@@ -125,6 +125,13 @@ class KC761BleManager(
         gatt = null
     }
 
+    /** Chyba během navazování spojení (discovery / CCCD) — zavřít GATT, jinak zůstane otevřený klient. */
+    private fun failAndClose(reason: String) {
+        Log.w(TAG, "$reason — zavírám GATT")
+        disconnect()
+        onDisconnect(reason)
+    }
+
     fun isConnected() = connected
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -170,7 +177,7 @@ class KC761BleManager(
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onDisconnect("KC761: discovery chyba ($status)"); return
+                failAndClose("KC761: discovery chyba ($status)"); return
             }
             // KC761 nemusí exponovat standardní NUS service UUID 6E400001
             // TX a RX charakteristiky hledáme napříč všemi službami
@@ -183,12 +190,12 @@ class KC761BleManager(
                 }
             }
             if (txChar == null) {
-                onDisconnect("KC761: TX charakteristika nenalezena"); return
+                failAndClose("KC761: TX charakteristika nenalezena"); return
             }
             gatt.setCharacteristicNotification(txChar, true)
             val cccd = txChar.getDescriptor(CCCD_UUID)
             if (cccd == null) {
-                onDisconnect("KC761: CCCD nenalezen"); return
+                failAndClose("KC761: CCCD nenalezen"); return
             }
             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             gatt.writeDescriptor(cccd)
@@ -197,7 +204,7 @@ class KC761BleManager(
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onDisconnect("KC761: CCCD selhal ($status)"); return
+                failAndClose("KC761: CCCD selhal ($status)"); return
             }
             connected = true
             reconnectEnabled = true

@@ -130,6 +130,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     // Cíl aktuálního scanu — callback ignoruje ostatní typy zařízení
     enum class ScanTarget { RAYSID, RADIACODE, RADPRO, KC761, ALL }
     @Volatile private var bleScanTarget = ScanTarget.ALL
+    // Pořadí scanu — timeout starého scanu nesmí zastavit nový
+    @Volatile private var bleScanGen = 0
 
     // ── USB permission receiver (pro RadProManager callback) ──────────────────
     @Volatile private var radProUsbPending = false
@@ -144,15 +146,195 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     // ── Externí GNSS rover X20 (BT SPP) — běží nezávisle na detektoru ────────
     private var roverManager: RoverSppManager? = null
 
+    // ── Znovupřipojení detektoru (v1.4.1) ────────────────────────────────────
+    // Řídí ho služba, ne JS — funguje i se zhasnutým displejem.
+    // Po neočekávaném odpojení uloženého zařízení: pokus po 12 s první 2 minuty,
+    // pak po 30 s bez omezení. Ukončí ho jen připojení, ruční výběr zařízení,
+    // Odpojit nebo ukončení služby.
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var reconnectActive = false
+    @Volatile private var reconnectStartMs = 0L
+    private val reconnectAttemptRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val RECONNECT_FAST_MS        = 12000L
+    private val RECONNECT_SLOW_MS        = 30000L
+    private val RECONNECT_FAST_PERIOD_MS = 2 * 60 * 1000L
+    // BLE scan při reconnectu filtrovaný podle MAC posledního připojeného zařízení —
+    // scan bez filtru Android při zhasnutém displeji nedoručuje
+    @Volatile private var scanAddr: String? = null
+    private val PREF_BLE_MAC = "ble_last_mac"     // formát "TYP|MAC", TYP = ScanTarget.name
+
+    private val WAKELOCK_TIMEOUT_MS = 12 * 60 * 60 * 1000L
+    private val WAKELOCK_RENEW_MS   = 60 * 60 * 1000L
+    private val wakeLockRenew = object : Runnable {
+        override fun run() {
+            try { wakeLock?.acquire(WAKELOCK_TIMEOUT_MS) } catch (_: Exception) {}
+            mainHandler.postDelayed(this, WAKELOCK_RENEW_MS)
+        }
+    }
+
+    private val reconnectRunnable = Runnable { runReconnectAttempt() }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Připojování..."))
+        startForegroundCompat("Připojování...")
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CurieFinder:WakeLock")
-        wakeLock?.acquire(12 * 60 * 60 * 1000L)
+        // Bez počítání referencí — opakované acquire() jen obnoví timeout (obnova každou hodinu),
+        // wakelock tak nevyprší, dokud služba běží
+        wakeLock?.setReferenceCounted(false)
+        wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+        mainHandler.postDelayed(wakeLockRenew, WAKELOCK_RENEW_MS)
         Log.d(TAG, "Service created, wakelock acquired")
         startRover()
+    }
+
+    // ── Foreground služba — typy podle udělených oprávnění ─────────────────
+    // Android 14+: typ "location" bez oprávnění k poloze = SecurityException (pád).
+    // "connectedDevice" má vždy splněnou podmínku díky CHANGE_NETWORK_STATE v manifestu.
+    @Volatile private var fgsHasLocation = false
+    @Volatile private var lastNotifStatus = "Připojování..."
+
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun startForegroundCompat(status: String) {
+        val notif = buildNotification(status)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif)
+            return
+        }
+        val device = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        val withLoc = hasLocationPermission()
+        val types = if (withLoc) device or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else device
+        try {
+            startForeground(NOTIF_ID, notif, types)
+            fgsHasLocation = withLoc
+        } catch (e: Exception) {
+            // Např. přidání typu location z pozadí — zůstat jen u connectedDevice
+            Log.e(TAG, "startForeground(types=$types) selhal: ${e.message}")
+            try { startForeground(NOTIF_ID, notif, device); fgsHasLocation = false }
+            catch (e2: Exception) { Log.e(TAG, "startForeground(connectedDevice) selhal: ${e2.message}") }
+        }
+    }
+
+    // ── Znovupřipojení — řízení ──────────────────────────────────────────────
+
+    /** Uložené zařízení, ke kterému se má služba znovu připojovat (prázdné = žádné). */
+    private fun savedDeviceName(): String =
+        getSharedPreferences("curie_prefs", Context.MODE_PRIVATE).getString(PREF_BT_NAME, "") ?: ""
+
+    /** RadPro jde jen přes USB — na připojení kabelu reaguje USB_DEVICE_ATTACHED, ne smyčka. */
+    private fun isReconnectable(name: String): Boolean =
+        name.isNotEmpty() && !isRadProHintName(name) && !name.contains("RadPro", ignoreCase = true)
+
+    private fun startReconnect(reason: String) {
+        val name = savedDeviceName()
+        if (disconnectRequested || !isReconnectable(name)) {
+            Log.d(TAG, "startReconnect: přeskočeno ($reason) name='$name' disconnectRequested=$disconnectRequested")
+            return
+        }
+        if (reconnectActive) return
+        reconnectActive = true
+        reconnectStartMs = System.currentTimeMillis()
+        Log.d(TAG, "Reconnect start ($reason) → $name")
+        scheduleReconnectAttempt(RECONNECT_FAST_MS)
+    }
+
+    private fun stopReconnect(reason: String) {
+        if (reconnectActive) Log.d(TAG, "Reconnect stop ($reason)")
+        reconnectActive = false
+        scanAddr = null
+        mainHandler.removeCallbacks(reconnectRunnable)
+    }
+
+    private fun scheduleReconnectAttempt(delayMs: Long) {
+        mainHandler.removeCallbacks(reconnectRunnable)
+        if (reconnectActive) mainHandler.postDelayed(reconnectRunnable, delayMs)
+    }
+
+    private fun nextReconnectDelay(): Long =
+        if (System.currentTimeMillis() - reconnectStartMs < RECONNECT_FAST_PERIOD_MS) RECONNECT_FAST_MS
+        else RECONNECT_SLOW_MS
+
+    private fun runReconnectAttempt() {
+        if (!reconnectActive) return
+        if (isConnectedAny()) { stopReconnect("už připojeno"); return }
+        // Běží jiný pokus o připojení (start appky, ruční výběr) — zkusit později
+        if (btConnecting || switchLock.get() || !reconnectAttemptRunning.compareAndSet(false, true)) {
+            scheduleReconnectAttempt(nextReconnectDelay())
+            return
+        }
+        val name = savedDeviceName()
+        if (!isReconnectable(name)) {
+            reconnectAttemptRunning.set(false)
+            stopReconnect("žádné uložené zařízení")
+            return
+        }
+        thread {
+            btConnecting = true
+            try {
+                Log.d(TAG, "Reconnect pokus → $name")
+                connectSavedDevice(name, reconnect = true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Reconnect pokus chyba: ${e.message}")
+            } finally {
+                btConnecting = false
+                reconnectAttemptRunning.set(false)
+                scanAddr = null
+                // Nepřipojeno → další pokus (po připojení onDeviceConnected reconnect ukončil)
+                if (reconnectActive && !isConnectedAny()) scheduleReconnectAttempt(nextReconnectDelay())
+            }
+        }
+    }
+
+    /** Volá se ze všech onConnect callbacků detektorů. */
+    private fun onDeviceConnected() {
+        stopReconnect("připojeno")
+    }
+
+    /**
+     * Neočekávaná ztráta spojení s detektorem (ne Odpojit, ne přepnutí zařízení).
+     * Chybu předá JS (během běžícího reconnectu se další chyby nepředávají — viz broadcast())
+     * a spustí znovupřipojení.
+     */
+    private fun onDeviceLost(reason: String) {
+        autoConnectDone = false
+        broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, reason) }
+        updateNotification("Odpojeno")
+        if (!disconnectRequested) startReconnect(reason)
+    }
+
+    /** Zapamatuje MAC připojeného BLE detektoru — reconnect pak skenuje s filtrem podle adresy. */
+    private fun rememberBleMac(target: ScanTarget, device: BluetoothDevice) {
+        try {
+            getSharedPreferences("curie_prefs", Context.MODE_PRIVATE)
+                .edit().putString(PREF_BLE_MAC, target.name + "|" + device.address).apply()
+        } catch (_: Exception) {}
+    }
+
+    /** MAC uložená pro daný typ, nebo null. */
+    private fun savedBleMac(target: ScanTarget): String? {
+        val v = getSharedPreferences("curie_prefs", Context.MODE_PRIVATE).getString(PREF_BLE_MAC, "") ?: ""
+        val parts = v.split("|")
+        return if (parts.size == 2 && parts[0] == target.name && parts[1].isNotEmpty()) parts[1] else null
+    }
+
+    /** Spustí BLE scan — při reconnectu s filtrem podle MAC (doručuje i se zhasnutým displejem). */
+    @SuppressLint("MissingPermission")
+    private fun startScanWithOptionalFilter(target: ScanTarget, reconnect: Boolean) {
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val mac = if (reconnect) savedBleMac(target) else null
+        if (mac != null) {
+            scanAddr = mac
+            val filter = android.bluetooth.le.ScanFilter.Builder().setDeviceAddress(mac).build()
+            Log.d(TAG, "BLE scan $target s filtrem MAC $mac")
+            bleScanner?.startScan(listOf(filter), settings, bleScanCallback)
+        } else {
+            scanAddr = null
+            bleScanner?.startScan(null, settings, bleScanCallback)
+        }
     }
 
     private fun startRover() {
@@ -193,7 +375,11 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
         when (intent?.action) {
             ACTION_CONNECT_BT -> {
-                Log.d(TAG, "ACTION_CONNECT_BT: btConnecting=$btConnecting isRaysidMode=$isRaysidMode isRadProMode=$isRadProMode readingActive=$readingActive isScanning=$isScanning radProUsbPending=$radProUsbPending autoConnectDone=$autoConnectDone")
+                Log.d(TAG, "ACTION_CONNECT_BT: btConnecting=$btConnecting isRaysidMode=$isRaysidMode isRadProMode=$isRadProMode readingActive=$readingActive isScanning=$isScanning radProUsbPending=$radProUsbPending autoConnectDone=$autoConnectDone reconnectActive=$reconnectActive")
+                if (reconnectActive) {
+                    // Znovupřipojení už běží — požadavek z appky jen urychlí další pokus
+                    scheduleReconnectAttempt(0L)
+                } else
                 // Přijímáme jen první volání — spustí auto-connect sekvenci jednou za běh service
                 if (!autoConnectDone && !btConnecting && !isRaysidMode && !isNusMode && !isRadProMode && !isRadiaCodeMode && !isKC761Mode && !readingActive && !radProUsbPending) {
                     autoConnectDone = true
@@ -222,6 +408,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 getSharedPreferences("curie_prefs", Context.MODE_PRIVATE)
                     .edit().putString(PREF_BT_NAME, name).apply()
                 Log.d(TAG, "BT device set to: '$name'")
+                // Ruční výběr zařízení ukončí běžící znovupřipojení
+                stopReconnect("ruční výběr zařízení")
                 if (name.isEmpty()) {
                     stopBleScan()
                     btConnecting = false
@@ -235,24 +423,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                     // (aby případný connect() z JS nespustil nový autoConnect)
                     autoConnectDone = true
                     stopBleScan()
-                    if (switchLock.compareAndSet(false, true)) {
-                        thread {
-                            Thread.sleep(150)
-                            val target = pendingDeviceName
-                            // Reset pending ihned po přečtení — uvolní isSwitchRequested pro switch vlákno
-                            pendingDeviceName = ""
-                            Log.d(TAG, "BT device switch → $target")
-                            stopCurrentConnection()
-                            btConnecting = true
-                            try { connectSavedDevice(target) }
-                            finally {
-                                btConnecting = false
-                                switchLock.set(false)
-                            }
-                        }
-                    } else {
-                        Log.d(TAG, "BT device switch pending — debounced: $name")
-                    }
+                    processPendingSwitch()
                 }
             }
             ACTION_WIZ_SCAN_START -> {
@@ -272,9 +443,12 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 roverManager?.setNtripConfig(intent.getStringExtra(EXTRA_JSON) ?: "{}")
             }
             ACTION_STOP_SERVICE -> {
+                // Odpojit v notifikaci: appka uloží log, služba skončí až po zápisu
                 saveLogIfActive()
-                stopEverything()
-                stopSelf()
+                mainHandler.postDelayed({
+                    stopEverything()
+                    stopSelf()
+                }, SAVE_LOG_GRACE_MS)
             }
         }
         return START_NOT_STICKY
@@ -282,12 +456,18 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // Čas na uložení logu appkou (JS → appendCSV → fronta zápisů) před ukončením služby.
+    // Hlavní vlákno se neblokuje — broadcast se doručuje právě přes něj.
+    private val SAVE_LOG_GRACE_MS = 1500L
+
     private fun saveLogIfActive() {
         broadcast(BROADCAST_SAVE_LOG)
-        Thread.sleep(500)
     }
 
     private fun stopEverything() {
+        disconnectRequested = true
+        stopReconnect("ukončení služby")
+        mainHandler.removeCallbacks(wakeLockRenew)
         readingActive = false
         radProUsbPending = false
         stopBleScan()
@@ -329,14 +509,19 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
         Log.d(TAG, "Task removed – saving log and stopping")
         getSharedPreferences("curie_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("killed_by_swipe", true).apply()
+        // Activity zapisuje log v onDestroy; tady jen čas na dokončení zápisu, pak konec procesu
         saveLogIfActive()
-        stopEverything()
-        stopSelf()
-        android.os.Process.killProcess(android.os.Process.myPid())
+        mainHandler.postDelayed({
+            stopEverything()
+            stopSelf()
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, SAVE_LOG_GRACE_MS)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        stopReconnect("onDestroy")
+        mainHandler.removeCallbacks(wakeLockRenew)
         roverManager?.stop()
         roverManager = null
         Log.d(TAG, "Service destroyed")
@@ -415,6 +600,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             val device = result.device
             val name = device.name ?: result.scanRecord?.deviceName
             Log.d(TAG, "BLE scan result: name=$name addr=${device.address} rssi=${result.rssi}")
+            // Výsledky doručené po stopBleScan() (už se připojuje) — jinak druhé připojení
+            if (!bleScanActive) return
             if (result.rssi <= -99) return
 
             // KC761 detekce: primárně podle jména, fallback podle service UUID 0x181A
@@ -424,14 +611,16 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             }
 
             val target = bleScanTarget
+            // Reconnect se scanem filtrovaným podle MAC — výsledek nemusí nést jméno
+            val byAddr = scanAddr != null && device.address.equals(scanAddr, ignoreCase = true)
             when {
-                isRaysidName(name) && (target == ScanTarget.RAYSID || target == ScanTarget.ALL) -> {
-                    Log.d(TAG, "Raysid found: $name ${device.address}")
+                (isRaysidName(name) || (byAddr && target == ScanTarget.RAYSID)) && (target == ScanTarget.RAYSID || target == ScanTarget.ALL) -> {
+                    Log.d(TAG, "Raysid found: $name ${device.address} (byAddr=$byAddr)")
                     stopBleScan()
                     connectRaysid(device, name ?: "Raysid")
                 }
-                isRadiaCodeName(name) && (target == ScanTarget.RADIACODE || target == ScanTarget.ALL) -> {
-                    Log.d(TAG, "RadiaCode found: $name ${device.address}")
+                (isRadiaCodeName(name) || (byAddr && target == ScanTarget.RADIACODE)) && (target == ScanTarget.RADIACODE || target == ScanTarget.ALL) -> {
+                    Log.d(TAG, "RadiaCode found: $name ${device.address} (byAddr=$byAddr)")
                     stopBleScan()
                     connectRadiaCode(device, name ?: "RadiaCode")
                 }
@@ -440,7 +629,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                     stopBleScan()
                     connectRadPro(device, name ?: "RadPro")
                 }
-                (isKC761Name(name) || isKC761BySvc) && (target == ScanTarget.KC761 || target == ScanTarget.ALL) -> {
+                (isKC761Name(name) || isKC761BySvc || (byAddr && target == ScanTarget.KC761)) && (target == ScanTarget.KC761 || target == ScanTarget.ALL) -> {
                     val devName = name ?: "KC761"
                     Log.d(TAG, "KC761 found: $devName ${device.address} (bySvc=$isKC761BySvc)")
                     stopBleScan()
@@ -459,6 +648,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     @SuppressLint("MissingPermission")
     private fun connectRaysid(device: BluetoothDevice, name: String) {
         Log.d(TAG, "connectRaysid: $name ${device.address}")
+        // Předchozí manager (neúspěšný pokus) uzavřít — jinak zůstává otevřený GATT klient
+        try { raysidBle?.disconnect() } catch (_: Exception) {}
         isRaysidMode = true
         raysidBle = RaysidBleManager(
             context      = this,
@@ -466,15 +657,16 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 broadcast(BROADCAST_DATA) { putExtra(EXTRA_DATA, line) }
             },
             onConnect    = {
+                onDeviceConnected()
+                rememberBleMac(ScanTarget.RAYSID, device)
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, "BLE"); putExtra(EXTRA_DEVICE_NAME, name) }
                 updateNotification("$name připojen")
                 android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
             },
             onDisconnect = { reason ->
                 isRaysidMode = false
-                autoConnectDone = false
-                broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, reason) }
-                updateNotification("Odpojeno")
+                raysidBle = null
+                onDeviceLost(reason)
             }
         )
         raysidBle!!.connect(device)
@@ -483,6 +675,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     @SuppressLint("MissingPermission")
     private fun connectRadiaCode(device: BluetoothDevice, name: String) {
         Log.d(TAG, "connectRadiaCode: $name ${device.address}")
+        try { radiaCodeManager?.disconnect() } catch (_: Exception) {}
         isRadiaCodeMode = true
         radiaCodeManager = RadiaCodeManager(
             context      = this,
@@ -490,16 +683,16 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 broadcast(BROADCAST_DATA) { putExtra(EXTRA_DATA, line) }
             },
             onConnect    = {
+                onDeviceConnected()
+                rememberBleMac(ScanTarget.RADIACODE, device)
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, "BLE"); putExtra(EXTRA_DEVICE_NAME, name) }
                 updateNotification("$name připojen")
                 android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
             },
             onDisconnect = { reason ->
                 isRadiaCodeMode = false
-                autoConnectDone = false
                 radiaCodeManager = null
-                broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, reason) }
-                updateNotification("Odpojeno")
+                onDeviceLost(reason)
             }
         )
         radiaCodeManager!!.connect(device)
@@ -568,6 +761,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             val device = result.device
             val name = device.name ?: result.scanRecord?.deviceName
             Log.d(TAG, "RadPro scan: name=$name addr=${device.address} rssi=${result.rssi}")
+            if (!bleScanActive) return
             if (isRadProHintName(name) && result.rssi > -99) {
                 Log.d(TAG, "RadPro hint device found: $name")
                 stopBleScan()
@@ -591,6 +785,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             },
             onConnect    = { transport ->
                 isRadProMode = true
+                onDeviceConnected()
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, transport); putExtra(EXTRA_DEVICE_NAME, name) }
                 updateNotification("$name připojen ($transport)")
                 android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
@@ -619,6 +814,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             onConnect    = { transport ->
                 radProUsbPending = false
                 isRadProMode = true
+                onDeviceConnected()
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, transport) }
                 updateNotification("FNIRSI připojen ($transport)")
                 android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
@@ -679,6 +875,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             },
             onConnect = {
                 isNusMode = true
+                onDeviceConnected()
                 Log.d(TAG, "NUS connected: $name")
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, "NUS"); putExtra(EXTRA_DEVICE_NAME, name) }
                 updateNotification("NUS: $name")
@@ -687,21 +884,61 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 isNusMode = false
                 nusBleManager = null
                 Log.d(TAG, "NUS disconnected: $reason")
-                // "DISCONNECTED" = záměrné odpojení uživatelem → reset autoConnectDone
-                // ostatní důvody = NusBleManager zkusil reconnect a vzdal to → informovat JS
-                if (reason == "DISCONNECTED") {
+                if (disconnectRequested) {
+                    // Záměrné odpojení uživatelem — DISCONNECTED už poslal disconnect()
                     autoConnectDone = false
+                    updateNotification("Odpojeno")
                 } else {
-                    autoConnectDone = false
-                    broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, reason) }
+                    // Krátké výpadky řeší NusBleManager sám; sem se dostane až po vzdání
+                    // nebo po čistém odpojení ze strany zařízení → znovupřipojení ve službě
+                    onDeviceLost(reason)
                 }
-                updateNotification("Odpojeno")
             }
         )
         nusBleManager!!.connect(device)
     }
 
     // ── Nová logika připojení ─────────────────────────────────────────────────
+
+    /**
+     * Přepnutí na ručně vybrané zařízení (pendingDeviceName).
+     * Jedno přepínací vlákno najednou; výběr, který přijde během připojování, se nezahodí —
+     * přerušené připojení (isSwitchRequested) skončí a vlákno pokračuje s novým výběrem.
+     * SPP čtení běží ve vlastním vlákně, takže přepínací vlákno po připojení hned končí.
+     */
+    private fun processPendingSwitch() {
+        if (!switchLock.compareAndSet(false, true)) {
+            Log.d(TAG, "BT device switch pending — převezme běžící přepínací vlákno: $pendingDeviceName")
+            return
+        }
+        thread {
+            try {
+                while (true) {
+                    Thread.sleep(150)
+                    val target = pendingDeviceName
+                    if (target.isEmpty()) break
+                    // Reset pending ihned po přečtení — uvolní isSwitchRequested pro toto vlákno
+                    pendingDeviceName = ""
+                    Log.d(TAG, "BT device switch → $target")
+                    stopCurrentConnection()
+                    btConnecting = true
+                    var ok = false
+                    try { ok = connectSavedDevice(target) }
+                    catch (e: Exception) { Log.w(TAG, "BT device switch chyba: ${e.message}") }
+                    finally { btConnecting = false }
+                    // Mezitím vybráno jiné zařízení → další kolo
+                    if (pendingDeviceName.isNotEmpty()) continue
+                    // Vybrané zařízení se nepřipojilo (vypnuté / z dosahu) → zkoušet dál na pozadí
+                    if (!ok && !isConnectedAny()) startReconnect("vybrané zařízení nenalezeno")
+                    break
+                }
+            } finally {
+                switchLock.set(false)
+            }
+            // Výběr, který přišel těsně před uvolněním zámku
+            if (pendingDeviceName.isNotEmpty()) processPendingSwitch()
+        }
+    }
 
     /**
      * Zastaví aktuální BT/BLE spojení bez broadcastu — interní použití před přepnutím zařízení.
@@ -751,7 +988,16 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
             if (isConnectedAny()) return
 
-            // 2. Žádné uložené zařízení nebo připojení selhalo → wizard
+            // 2. Uložené zařízení se nepřipojilo (vypnuté / z dosahu) → zkoušet dál na pozadí,
+            //    průvodce se NEotevírá. Průvodce jen když žádné uložené zařízení není.
+            if (!savedName.isNullOrEmpty()) {
+                if (isReconnectable(savedName)) {
+                    Log.d(TAG, "autoConnect: saved device failed → reconnect")
+                    startReconnect("start appky, zařízení nenalezeno")
+                    return
+                }
+                // RadPro (USB) — chování beze změny: průvodce
+            }
             // NESPOUŠTÍME tiché zkoušení jiných SPP zařízení — uživatel musí vybrat sám
             Log.d(TAG, "autoConnect: no saved device or connect failed → wizard")
             showWizard()
@@ -778,8 +1024,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
      * Vrací true pokud připojení proběhlo (nebo bylo zahájeno — BLE).
      */
     @SuppressLint("MissingPermission")
-    private fun connectSavedDevice(savedName: String): Boolean {
-        Log.d(TAG, "connectSavedDevice: $savedName")
+    private fun connectSavedDevice(savedName: String, reconnect: Boolean = false): Boolean {
+        Log.d(TAG, "connectSavedDevice: $savedName reconnect=$reconnect")
         disconnectRequested = false
 
         // Pokud je uloženo jako BLE:jméno:mac (starý formát z WIZ scanu),
@@ -796,15 +1042,15 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             // Přesměrovat naše zařízení do správného manageru i když jsou uložena se starým BLE: prefixem
             if (isRaysidName(effectiveName)) {
                 Log.d(TAG, "connectSavedDevice: BLE: prefix → Raysid redirect")
-                return connectSavedDevice(effectiveName)
+                return connectSavedDevice(effectiveName, reconnect)
             }
             if (isRadiaCodeName(effectiveName)) {
                 Log.d(TAG, "connectSavedDevice: BLE: prefix → RadiaCode redirect")
-                return connectSavedDevice(effectiveName)
+                return connectSavedDevice(effectiveName, reconnect)
             }
             if (isKC761Name(effectiveName)) {
                 Log.d(TAG, "connectSavedDevice: BLE: prefix → KC761 redirect")
-                return connectSavedDevice(effectiveName)
+                return connectSavedDevice(effectiveName, reconnect)
             }
             // Ostatní BLE zařízení → NusBleManager
             Log.d(TAG, "connectSavedDevice: BLE NUS → $savedName")
@@ -812,6 +1058,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             val deadline = System.currentTimeMillis() + 12000L
             while (System.currentTimeMillis() < deadline) {
                 if (disconnectRequested) { Log.d(TAG, "connectSavedDevice: NUS cancelled by disconnect"); stopBleScan(); return false }
+                if (isSwitchRequested(savedName)) { Log.d(TAG, "connectSavedDevice: NUS cancelled by switch"); stopBleScan(); return false }
                 if (isNusMode) return true
                 Thread.sleep(300)
             }
@@ -823,10 +1070,11 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
         if (isRaysidName(savedName) || savedName == "Hledat Raysid BLE" || savedName == "⚡ Hledat Raysid BLE") {
             Log.d(TAG, "connectSavedDevice: Raysid BLE scan")
-            startBleScanRaysid()
+            startBleScanRaysid(reconnect)
             val deadline = System.currentTimeMillis() + BLE_SCAN_TIMEOUT_MS + 1000L
             while (System.currentTimeMillis() < deadline) {
                 if (disconnectRequested) { Log.d(TAG, "connectSavedDevice: Raysid cancelled by disconnect"); stopBleScan(); return false }
+                if (isSwitchRequested(savedName)) { Log.d(TAG, "connectSavedDevice: Raysid cancelled by switch"); stopBleScan(); return false }
                 if (isRaysidMode) return true
                 Thread.sleep(300)
             }
@@ -837,10 +1085,11 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
         if (isRadiaCodeName(savedName) || savedName == "⚡ Hledat RadiaCode BLE") {
             Log.d(TAG, "connectSavedDevice: RadiaCode BLE scan")
-            startBleScanRadiaCode()
+            startBleScanRadiaCode(reconnect)
             val deadline = System.currentTimeMillis() + BLE_SCAN_TIMEOUT_MS + 1000L
             while (System.currentTimeMillis() < deadline) {
                 if (disconnectRequested) { Log.d(TAG, "connectSavedDevice: RadiaCode cancelled by disconnect"); stopBleScan(); return false }
+                if (isSwitchRequested(savedName)) { Log.d(TAG, "connectSavedDevice: RadiaCode cancelled by switch"); stopBleScan(); return false }
                 if (isRadiaCodeMode) return true
                 Thread.sleep(300)
             }
@@ -857,6 +1106,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             val deadline = System.currentTimeMillis() + 8000L
             while (System.currentTimeMillis() < deadline) {
                 if (disconnectRequested) { Log.d(TAG, "connectSavedDevice: RadPro cancelled by disconnect"); return false }
+                if (isSwitchRequested(savedName)) { Log.d(TAG, "connectSavedDevice: RadPro cancelled by switch"); return false }
                 if (isRadProMode) return true
                 Thread.sleep(300)
             }
@@ -866,10 +1116,11 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
         if (isKC761Name(savedName) || savedName == "Hledat KC761 BLE" || savedName == "⚡ Hledat KC761 BLE") {
             Log.d(TAG, "connectSavedDevice: KC761 BLE scan")
-            startBleScanKC761()
+            startBleScanKC761(reconnect)
             val deadline = System.currentTimeMillis() + BLE_SCAN_TIMEOUT_MS + 1000L
             while (System.currentTimeMillis() < deadline) {
                 if (disconnectRequested) { Log.d(TAG, "connectSavedDevice: KC761 cancelled by disconnect"); stopBleScan(); return false }
+                if (isSwitchRequested(savedName)) { Log.d(TAG, "connectSavedDevice: KC761 cancelled by switch"); stopBleScan(); return false }
                 if (isKC761Mode) return true
                 Thread.sleep(300)
             }
@@ -894,10 +1145,14 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 btSocket = null
                 return false
             }
+            onDeviceConnected()
             broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, "BT"); putExtra(EXTRA_DEVICE_NAME, savedName) }
             updateNotification("$savedName připojen")
             android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
-            startSppReadLoop()
+            // Čtení ve vlastním vlákně — volající (start appky, přepnutí, reconnect) se hned vrátí
+            // a nedrží switchLock / btConnecting po celou dobu spojení
+            readingActive = true
+            thread(name = "CurieSppRead") { startSppReadLoop() }
         }
         return ok
     }
@@ -945,8 +1200,11 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
         pktCount = 0
         readingActive = true
         var validPktCount = 0   // počet platných paketů od připojení
+        var lostReason = "Chyba BT"
+        // Socket této smyčky — při přepnutí zařízení může btSocket mezitím ukazovat na nové spojení
+        val sock = btSocket ?: run { readingActive = false; return }
         try {
-            val input = btSocket!!.inputStream
+            val input = sock.inputStream
             val btSb = StringBuilder()
             while (readingActive) {
                 val b = input.read()
@@ -990,20 +1248,31 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             }
         } catch (e: Exception) {
             Log.e(TAG, "BT read error: ${e.message}")
-            broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, e.message?.replace("'", "") ?: "Chyba BT") }
-        } finally {
-            readingActive = false
-            // Reset autoConnectDone — umožní JS spustit reconnect přes ACTION_CONNECT_BT
-            autoConnectDone = false
+            lostReason = e.message?.replace("'", "") ?: "Chyba BT"
         }
-        updateNotification("Odpojeno")
+        // readingActive je stále true → spojení spadlo samo (výpadek / mimo dosah).
+        // false → ukončili jsme ho my (Odpojit, přepnutí zařízení, ukončení služby).
+        val current = btSocket === sock
+        val lost = readingActive && current
+        if (current) {
+            readingActive = false
+            btSocket = null
+        }
+        try { sock.close() } catch (_: Exception) {}
+        if (!current) return   // mezitím vzniklo nové spojení — nic dalšího nehlásit
+        autoConnectDone = false
+        if (lost) {
+            onDeviceLost(lostReason)
+        } else {
+            updateNotification("Odpojeno")
+        }
     }
 
     /**
      * Spustí BLE scan jen pro Raysid.
      */
     @SuppressLint("MissingPermission")
-    private fun startBleScanRaysid() {
+    private fun startBleScanRaysid(reconnect: Boolean = false) {
         if (isScanning || isRaysidMode) return
         bleScanTarget = ScanTarget.RAYSID
         val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter() ?: run {
@@ -1017,15 +1286,15 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
         bleScanActive = true
         updateNotification("Hledám Raysid BLE...")
         Log.d(TAG, "BLE scan Raysid started")
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        bleScanner?.startScan(null, settings, bleScanCallback)
+        startScanWithOptionalFilter(ScanTarget.RAYSID, reconnect)
+        val gen = ++bleScanGen
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (bleScanActive) { stopBleScan(); Log.d(TAG, "BLE scan Raysid timeout") }
+            if (bleScanActive && gen == bleScanGen) { stopBleScan(); Log.d(TAG, "BLE scan Raysid timeout") }
         }, BLE_SCAN_TIMEOUT_MS)
     }
 
     @SuppressLint("MissingPermission")
-    private fun startBleScanRadiaCode() {
+    private fun startBleScanRadiaCode(reconnect: Boolean = false) {
         bleScanTarget = ScanTarget.RADIACODE
         val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter() ?: run {
             broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, "BT nepodporovan") }; return
@@ -1038,15 +1307,15 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
         bleScanActive = true
         updateNotification("Hledám RadiaCode BLE...")
         Log.d(TAG, "BLE scan RadiaCode started")
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        bleScanner?.startScan(null, settings, bleScanCallback)
+        startScanWithOptionalFilter(ScanTarget.RADIACODE, reconnect)
+        val gen = ++bleScanGen
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (bleScanActive) { stopBleScan(); Log.d(TAG, "BLE scan RadiaCode timeout") }
+            if (bleScanActive && gen == bleScanGen) { stopBleScan(); Log.d(TAG, "BLE scan RadiaCode timeout") }
         }, BLE_SCAN_TIMEOUT_MS)
     }
 
     @SuppressLint("MissingPermission")
-    private fun startBleScanKC761() {
+    private fun startBleScanKC761(reconnect: Boolean = false) {
         if (isScanning || isKC761Mode) return
         bleScanTarget = ScanTarget.KC761
         val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter() ?: run {
@@ -1060,10 +1329,10 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
         bleScanActive = true
         updateNotification("Hledám KC761 BLE...")
         Log.d(TAG, "BLE scan KC761 started")
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        bleScanner?.startScan(null, settings, bleScanCallback)
+        startScanWithOptionalFilter(ScanTarget.KC761, reconnect)
+        val gen = ++bleScanGen
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (bleScanActive) {
+            if (bleScanActive && gen == bleScanGen) {
                 stopBleScan()
                 Log.d(TAG, "BLE scan KC761 timeout")
                 broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, "KC761 nenalezeno (timeout)") }
@@ -1074,6 +1343,7 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     @SuppressLint("MissingPermission")
     private fun connectKC761(device: android.bluetooth.BluetoothDevice, name: String) {
         Log.d(TAG, "connectKC761: $name ${device.address}")
+        try { kc761Manager?.disconnect() } catch (_: Exception) {}
         isKC761Mode = true
         kc761Manager = KC761BleManager(
             context      = this,
@@ -1081,16 +1351,16 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
                 broadcast(BROADCAST_DATA) { putExtra(EXTRA_DATA, line) }
             },
             onConnect    = {
+                onDeviceConnected()
+                rememberBleMac(ScanTarget.KC761, device)
                 broadcast(BROADCAST_CONNECTED) { putExtra(EXTRA_TYPE, "BLE"); putExtra(EXTRA_DEVICE_NAME, name) }
                 updateNotification("$name připojen")
                 android.os.Handler(android.os.Looper.getMainLooper()).post { startGps() }
             },
             onDisconnect = { reason ->
                 isKC761Mode = false
-                autoConnectDone = false
                 kc761Manager = null
-                broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, reason) }
-                updateNotification("Odpojeno")
+                onDeviceLost(reason)
             }
         )
         kc761Manager!!.connect(device)
@@ -1191,6 +1461,18 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
 
     private fun disconnect() {
         disconnectRequested = true
+        stopReconnect("Odpojit")
+        autoConnectDone = false
+        if (isNusMode || nusBleManager != null) {
+            // NUS (BLE UART) — dřív se tu neodpojoval, Odpojit nic neudělalo
+            stopBleScan()
+            try { nusBleManager?.disconnect() } catch (_: Exception) {}
+            nusBleManager = null
+            isNusMode = false
+            broadcast(BROADCAST_ERROR) { putExtra(EXTRA_MSG, "DISCONNECTED") }
+            updateNotification("Odpojeno")
+            return
+        }
         if (isRaysidMode) {
             stopBleScan()
             raysidBle?.disconnect()
@@ -1251,6 +1533,8 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
             broadcast(BROADCAST_GPS_ERROR) { putExtra(EXTRA_MSG, "GPS povoleni chybi") }
             return
         }
+        // Oprávnění udělené až po startu služby → doplnit typ location, aby GPS běželo i na pozadí
+        if (!fgsHasLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForegroundCompat(lastNotifStatus)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         gpsListener = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
@@ -1324,11 +1608,20 @@ class CurieService : Service(), SerialInputOutputManager.Listener {
     }
 
     fun updateNotification(status: String) {
+        lastNotifStatus = status
         getSystemService(NotificationManager::class.java)
             .notify(NOTIF_ID, buildNotification(status))
     }
 
     private fun broadcast(action: String, block: Intent.() -> Unit = {}) {
-        LocalBroadcastManager.getInstance(this).sendBroadcast(Intent(action).apply { block() })
+        val intent = Intent(action).apply { block() }
+        // Během znovupřipojování se chyby jednotlivých neúspěšných pokusů do JS nepředávají —
+        // jinak by každý pokus znovu přehrál zvuk odpojení a přepnul UI. Ztrátu spojení
+        // JS dostal jednou na začátku (onDeviceLost před startReconnect).
+        if (action == BROADCAST_ERROR && reconnectActive) {
+            Log.d(TAG, "Reconnect: chyba nepředána JS: ${intent.getStringExtra(EXTRA_MSG)}")
+            return
+        }
+        LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
     }
 }

@@ -226,6 +226,34 @@
             box-shadow: 0 0 10px #00ff41;
         }
 
+        /* Tlacitko HEAT na celoobrazovkove mape — v fullscreenu je skryta .map-toolbar,
+           tohle ji nahrazuje. Pod kompasem vpravo dole. */
+        #roi-fs-btn {
+            position: absolute;
+            right: 10px;
+            bottom: 60px;
+            z-index: 1000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            width: 42px;
+            height: 42px;
+            border: none;
+            border-radius: 50%;
+            background: rgba(10, 14, 10, 0.85);
+            box-shadow: 0 0 5px rgba(0,255,65,0.3);
+            color: #00ff41;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        body.map-fullscreen #roi-fs-btn { display: flex; }
+        #roi-fs-btn.active {
+            background: rgba(0, 255, 65, 0.2);
+            box-shadow: 0 0 10px #00ff41;
+        }
+        #roi-fs-btn:active { transform: scale(0.92); }
+
         .leaflet-control-layers {
             background: transparent !important;
             border: transparent !important;
@@ -378,6 +406,11 @@
         .roi-fav-item:active { background:#003d0f; }
         .roi-fav-item.active { color:#ffb300; }
         .roi-fav-empty { font-size:0.65rem; color:#4a6a4a; padding:6px 10px; white-space:normal; }
+        .roi-fav-mstar { color:#2a5a2a; padding:0 6px 0 0; }
+        .roi-fav-mstar.on { color:#ffd600; }
+        .roi-fav-hint { font-size:0.6rem; color:#4a6a4a; padding:2px 10px 4px; white-space:normal; }
+        .trk-pause-btn { color:#00ff41; }
+        .trk-pause-btn.paused { color:#ffb300; background:#3d2a00; border-color:#ffb300; }
         .roi-item-meta { font-size:0.55rem; color:#4a6a4a; flex-shrink:0; }
         .roi-item-btns { display:flex; gap:4px; padding:0 8px 8px 8px; }
         .roi-item-body { border-top:1px solid #0a1a0a; padding:8px 10px; display:none; flex-direction:column; gap:6px; }
@@ -833,6 +866,7 @@
         </div>
         <canvas id="compass-canvas"></canvas>
         <canvas id="map-graph-canvas"></canvas>
+        <button id="roi-fs-btn" type="button" aria-label="HEAT"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M7.5 17c1.5-3.2 2.9-4.8 4.5-4.8S15 13.8 16.5 17"/><path d="M9.6 12.6c.9-1.7 1.6-2.6 2.4-2.6s1.5.9 2.4 2.6"/><circle cx="12" cy="8.3" r="1.2" fill="currentColor" stroke="none"/></svg></button>
         <div class="map-overlay">
             <div class="info-panel" id="info-panel">
                 <div style="width:100%;border-bottom:1px solid #1a2e1a;padding-bottom:6px;margin-bottom:4px;">
@@ -859,6 +893,7 @@
                     <div class="panel-title" id="panel-title-graph" style="margin-bottom:2px;padding-bottom:2px;"> GRAF NAD MAPOU</div>
                     <div class="graph-settings">
                         <div class="setting-row"><label id="graph-lbl-height">výška</label><input type="range" id="graph-height" min="80" max="300" step="10" oninput="updateGraphSettings()"><span id="graph-height-val">80 px</span></div>
+                        <div class="setting-row"><label id="graph-lbl-offset">odsazení shora</label><input type="range" id="graph-offset" min="0" max="400" step="10" oninput="updateGraphSettings()"><span id="graph-offset-val">0 px</span></div>
                         <div class="setting-row"><label id="graph-lbl-window">délka grafu</label><input type="range" id="graph-window" min="5" max="120" step="1" oninput="updateGraphTimeSettings()"><span id="graph-window-val">12 s</span></div>
                         <div class="setting-row"><label id="graph-lbl-avg">průměr</label><input type="range" id="graph-avg" min="2" max="60" step="1" oninput="updateGraphTimeSettings()"><span id="graph-avg-val">10 s</span></div>
                         <div class="setting-row"><label id="graph-lbl-color">barva čáry</label><input type="color" id="graph-line-color" oninput="updateGraphSettings()" value="#00ff41"><label id="graph-lbl-bg" style="min-width:0;margin-left:16px;">pozadí</label><input type="color" id="graph-bg-color" oninput="updateGraphSettings()" value="#0a0e0a"></div>
@@ -1007,7 +1042,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'PRŮMĚR CPS', ratio_label:'CPS / BG', hist_label:'HISTORIE CPS', reset_graph:'VYNULOVAT GRAF', meas_btn:'MĚŘIT', meas_ref_tag:'REFERENCE', meas_obj:'PŘEDMĚT', meas_res:'ROZDÍL', meas_ref_fill:'REF', meas_running:'MĚŘÍM', cal_btn:"KALIBROVAT", cal_title:"KALIBRACE", cal_cps60:"PRŮMĚR CPS 60 s", cal_usv_ref:"µSv/h REFERENČNÍHO PŘÍSTROJE", cal_add:"PŘIDAT BOD", cal_manual:"RUČNÍ ZADÁNÍ", cal_points:"BODY", cal_none:"Žádné body", cal_active:"AKTIVNÍ", cal_inactive:"NEAKTIVNÍ (min. 3 body)", cal_wait:"Čekám na plné okno 60 s", cal_dev_rate:"Zařízení posílá µSv/h – kalibrace se nepoužije", cal_invalid:"nesedí", cal_bad:"Neplatná hodnota", cal_saved:"Uloženo: ", cal_imported:"Importováno bodů: ", cal_import_err:"Chyba importu: ", cal_del_q:"Smazat bod?",
         background:'POZADÍ', cps_unit:'IMPULZŮ ZA SEKUNDU', close_hint:'2× TAP PRO ZAVŘENÍ', avg_short:'PRŮMĚR',
-        graph_window:'délka grafu', graph_avg:'průměr', graph_height:'výška', graph_line_color:'barva čáry', graph_bg:'pozadí', graph_opacity:'průhlednost', graph_position:'poloha',
+        graph_window:'délka grafu', graph_avg:'průměr', graph_height:'výška', graph_offset:'odsazení shora', graph_line_color:'barva čáry', graph_bg:'pozadí', graph_opacity:'průhlednost', graph_position:'poloha',
         hist_usv:'HISTORIE µSv/h', avg_usv:'PRŮMĚR µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Žádné uložené trasy', tracks_section:'TRASY', note_start:'Poznámka k logu (volitelné):', note_edit:'Upravit poznámku k logu:',
@@ -1027,6 +1062,7 @@
         poi_imported_count:(n) => `Importováno ${n} bodů`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Přejmenovat', ctx_change_area:'Změnit oblast / zoom', ctx_delete:'Smazat',
+        trk_pause_title:'Klepnutí PAUZA / dlouze STOP', trk_stop_title:'Trasa není uložená', trk_stop_save:'ULOŽIT CSV', trk_stop_discard:'ZAHODIT', roi_fav_detach:'Klepnutím na svítící hvězdu heat odpojíš',
         roi_select_new:'VYBRAT OBLAST', roi_select_edit:'ZMĚNIT OBLAST', roi_show:'ZOBRAZIT', roi_fav_title:'OBLÍBENÉ OBLASTI', roi_fav_empty:'Žádné oblíbené oblasti — označ ☆ na kartě HEAT', roi_new_area:'Název nové oblasti',
         roi_new_btn:'NOVÁ OBLAST', roi_import_btn:'IMPORT', roi_no_areas:'Žádné oblasti. Klepni NOVÁ OBLAST.', roi_blocks:'BLOKY TRAS', roi_name_lbl:'Název oblasti', roi_bounds_lbl:'Bounds oblasti:', roi_bounds_none:'Bounds nejsou nastaveny',
         roi_select_map:'VYBRAT V MAPĚ', roi_add_tracks:'PŘIDAT TRASY', roi_generate:'GENEROVAT', roi_share:'SDÍLET',
@@ -1084,7 +1120,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'PRIEMER CPS', ratio_label:'CPS / BG', hist_label:'HISTÓRIA CPS', reset_graph:'VYNULOVAŤ GRAF', meas_btn:'MERAŤ', meas_ref_tag:'REFERENCIA', meas_obj:'PREDMET', meas_res:'ROZDIEL', meas_ref_fill:'REF', meas_running:'MERIAM', cal_btn:"KALIBROVAŤ", cal_title:"KALIBRÁCIA", cal_cps60:"PRIEMER CPS 60 s", cal_usv_ref:"µSv/h REFERENČNÉHO PRÍSTROJA", cal_add:"PRIDAŤ BOD", cal_manual:"RUČNÉ ZADANIE", cal_points:"BODY", cal_none:"Žiadne body", cal_active:"AKTÍVNA", cal_inactive:"NEAKTÍVNA (min. 3 body)", cal_wait:"Čakám na plné okno 60 s", cal_dev_rate:"Zariadenie posiela µSv/h – kalibrácia sa nepoužije", cal_invalid:"nesedí", cal_bad:"Neplatná hodnota", cal_saved:"Uložené: ", cal_imported:"Importovaných bodov: ", cal_import_err:"Chyba importu: ", cal_del_q:"Zmazať bod?",
         background:'POZADIE', cps_unit:'IMPULZOV ZA SEKUNDU', close_hint:'2× TAP PRE ZATVORENIE', avg_short:'PRIEMER',
-        graph_window:'dĺžka grafu', graph_avg:'priemer', graph_height:'výška', graph_line_color:'farba čiary', graph_bg:'pozadie', graph_opacity:'priehľadnosť', graph_position:'poloha',
+        graph_window:'dĺžka grafu', graph_avg:'priemer', graph_height:'výška', graph_offset:'odsadenie zhora', graph_line_color:'farba čiary', graph_bg:'pozadie', graph_opacity:'priehľadnosť', graph_position:'poloha',
         hist_usv:'HISTÓRIA µSv/h', avg_usv:'PRIEMER µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Žiadne uložené trasy', tracks_section:'TRASY', note_start:'Poznámka k logu (voliteľné):', note_edit:'Upraviť poznámku k logu:',
@@ -1104,6 +1140,7 @@
         poi_imported_count:(n) => `Importovaných ${n} bodov`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Premenovať', ctx_change_area:'Zmeniť oblasť / zoom', ctx_delete:'Zmazať',
+        trk_pause_title:'Ťuknutie PAUZA / dlho STOP', trk_stop_title:'Trasa nie je uložená', trk_stop_save:'ULOŽIŤ CSV', trk_stop_discard:'ZAHODIŤ', roi_fav_detach:'Ťuknutím na svietiacu hviezdu heat odpojíš',
         roi_select_new:'VYBRAŤ OBLASŤ', roi_select_edit:'ZMENIŤ OBLASŤ', roi_show:'ZOBRAZIŤ', roi_fav_title:'OBĽÚBENÉ OBLASTI', roi_fav_empty:'Žiadne obľúbené oblasti — označ ☆ na karte HEAT', roi_new_area:'Názov novej oblasti',
         roi_new_btn:'NOVÁ OBLASŤ', roi_import_btn:'IMPORT', roi_no_areas:'Žiadne oblasti. Klepni NOVÁ OBLASŤ.', roi_blocks:'BLOKY TRÁS', roi_name_lbl:'Názov oblasti', roi_bounds_lbl:'Bounds oblasti:', roi_bounds_none:'Bounds nie sú nastavené',
         roi_select_map:'VYBRAŤ V MAPE', roi_add_tracks:'PRIDAŤ TRASY', roi_generate:'GENEROVAŤ', roi_share:'ZDIEĽAŤ',
@@ -1163,7 +1200,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'MEDIA CPS', ratio_label:'CPS / BG', hist_label:'STORIA CPS', reset_graph:'AZZERA GRAFICO', meas_btn:'MISURA', meas_ref_tag:'RIFERIMENTO', meas_obj:'OGGETTO', meas_res:'DIFFERENZA', meas_ref_fill:'RIF', meas_running:'MISURO', cal_btn:"CALIBRA", cal_title:"CALIBRAZIONE", cal_cps60:"MEDIA CPS 60 s", cal_usv_ref:"µSv/h STRUMENTO DI RIFERIMENTO", cal_add:"AGGIUNGI PUNTO", cal_manual:"INSERIMENTO MANUALE", cal_points:"PUNTI", cal_none:"Nessun punto", cal_active:"ATTIVA", cal_inactive:"NON ATTIVA (min. 3 punti)", cal_wait:"Attendo finestra 60 s completa", cal_dev_rate:"Il dispositivo invia µSv/h – calibrazione non usata", cal_invalid:"non coerente", cal_bad:"Valore non valido", cal_saved:"Salvato: ", cal_imported:"Punti importati: ", cal_import_err:"Errore importazione: ", cal_del_q:"Eliminare il punto?",
         background:'FONDO', cps_unit:'IMPULSI AL SECONDO', close_hint:'2× TAP PER CHIUDERE', avg_short:'MEDIA',
-        graph_window:'durata grafico', graph_avg:'media', graph_height:'altezza', graph_line_color:'colore linea', graph_bg:'sfondo', graph_opacity:'opacità', graph_position:'posizione',
+        graph_window:'durata grafico', graph_avg:'media', graph_height:'altezza', graph_offset:'distanza dall\'alto', graph_line_color:'colore linea', graph_bg:'sfondo', graph_opacity:'opacità', graph_position:'posizione',
         hist_usv:'STORIA µSv/h', avg_usv:'MEDIA µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Nessun percorso salvato', tracks_section:'PERCORSI', note_start:'Nota per il log (opzionale):',
@@ -1185,6 +1222,7 @@
         poi_imported_count:(n) => `Importati ${n} punti`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Rinomina', ctx_change_area:'Cambia area / zoom', ctx_delete:'Elimina',
+        trk_pause_title:'Tocco PAUSA / lungo STOP', trk_stop_title:'Percorso non salvato', trk_stop_save:'SALVA CSV', trk_stop_discard:'SCARTA', roi_fav_detach:'Tocca la stella accesa per scollegare la heat',
         roi_select_new:'SELEZIONA AREA', roi_select_edit:"MODIFICA AREA", roi_show:'MOSTRA', roi_fav_title:'AREE PREFERITE', roi_fav_empty:'Nessuna area preferita — segna ☆ nella scheda HEAT', roi_new_area:'Nome nuova area',
         roi_new_btn:'NUOVA AREA', roi_import_btn:'IMPORTA', roi_no_areas:'Nessuna area. Tocca NUOVA AREA.', roi_blocks:'BLOCCHI TRACCE', roi_name_lbl:'Nome area', roi_bounds_lbl:'Limiti area:', roi_bounds_none:'Limiti non impostati',
         roi_select_map:'SELEZIONA SU MAPPA', roi_add_tracks:'AGGIUNGI TRACCE', roi_generate:'GENERA', roi_share:'CONDIVIDI',
@@ -1245,7 +1283,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'DURCHSCHNITT CPS', ratio_label:'CPS / HINTERGRUND', hist_label:'CPS-VERLAUF',
         reset_graph:'\u29f3 GRAFIK RESET', meas_btn:'MESSEN', meas_ref_tag:'REFERENZ', meas_obj:'OBJEKT', meas_res:'DIFFERENZ', meas_ref_fill:'REF', meas_running:'MESSE', cal_btn:"KALIBRIEREN", cal_title:"KALIBRIERUNG", cal_cps60:"DURCHSCHNITT CPS 60 s", cal_usv_ref:"µSv/h REFERENZGERÄT", cal_add:"PUNKT HINZUFÜGEN", cal_manual:"MANUELLE EINGABE", cal_points:"PUNKTE", cal_none:"Keine Punkte", cal_active:"AKTIV", cal_inactive:"INAKTIV (min. 3 Punkte)", cal_wait:"Warte auf volles 60-s-Fenster", cal_dev_rate:"Gerät sendet µSv/h – Kalibrierung wird nicht verwendet", cal_invalid:"passt nicht", cal_bad:"Ungültiger Wert", cal_saved:"Gespeichert: ", cal_imported:"Importierte Punkte: ", cal_import_err:"Importfehler: ", cal_del_q:"Punkt löschen?", background:'HINTERGRUND', cps_unit:'IMPULSE PRO SEKUNDE',
-        close_hint:'2× TIPPEN ZUM SCHLIEßEN', avg_short:'DURCHSCHNITT', graph_window:'Grafiklänge', graph_avg:'Mittelwert', graph_height:'Höhe', graph_line_color:'Linienfarbe',
+        close_hint:'2× TIPPEN ZUM SCHLIEßEN', avg_short:'DURCHSCHNITT', graph_window:'Grafiklänge', graph_avg:'Mittelwert', graph_height:'Höhe', graph_offset:'Abstand oben', graph_line_color:'Linienfarbe',
         graph_bg:'Hintergrund', graph_opacity:'Transparenz', graph_position:'Position', hist_usv:'µSv/h VERLAUF', avg_usv:'DURCHSCHNITT µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Keine gespeicherten Tracks', tracks_section:'TRACKS', note_start:'Log-Notiz (optional):', note_edit:'Log-Notiz bearbeiten:',
@@ -1267,6 +1305,7 @@
         poi_imported_count:(n) => `${n} Punkte importiert`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Umbenennen', ctx_change_area:'Bereich / Zoom ändern', ctx_delete:'Löschen',
+        trk_pause_title:'Tippen PAUSE / lang STOP', trk_stop_title:'Strecke nicht gespeichert', trk_stop_save:'CSV SPEICHERN', trk_stop_discard:'VERWERFEN', roi_fav_detach:'Leuchtenden Stern tippen, um die Heat zu trennen',
         roi_select_new:'BEREICH WÄHLEN', roi_select_edit:'BEREICH BEARBEITEN', roi_show:'ANZEIGEN', roi_fav_title:'FAVORITEN', roi_fav_empty:'Keine Favoriten — mit ☆ im Tab HEAT markieren', roi_new_area:'Name des neuen Bereichs',
         roi_new_btn:'\u2795 NEUER BEREICH', roi_import_btn:'IMPORT', roi_no_areas:'Keine Bereiche. Tippe \u2795 NEUER BEREICH.',
         roi_blocks:'TRACK-BLÖCKE', roi_name_lbl:'Bereichsname', roi_bounds_lbl:'Bereichsgrenzen:',
@@ -1330,7 +1369,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'AVERAGE CPS', ratio_label:'CPS / BG', hist_label:'CPS HISTORY', reset_graph:'RESET GRAPH', meas_btn:'MEASURE', meas_ref_tag:'REFERENCE', meas_obj:'OBJECT', meas_res:'DIFFERENCE', meas_ref_fill:'REF', meas_running:'MEASURING', cal_btn:"CALIBRATE", cal_title:"CALIBRATION", cal_cps60:"AVERAGE CPS 60 s", cal_usv_ref:"µSv/h OF REFERENCE INSTRUMENT", cal_add:"ADD POINT", cal_manual:"MANUAL ENTRY", cal_points:"POINTS", cal_none:"No points", cal_active:"ACTIVE", cal_inactive:"INACTIVE (min. 3 points)", cal_wait:"Waiting for full 60 s window", cal_dev_rate:"Device sends µSv/h – calibration not used", cal_invalid:"inconsistent", cal_bad:"Invalid value", cal_saved:"Saved: ", cal_imported:"Points imported: ", cal_import_err:"Import error: ", cal_del_q:"Delete point?",
         background:'BACKGROUND', cps_unit:'COUNTS PER SECOND', close_hint:'2× TAP TO CLOSE', avg_short:'AVERAGE',
-        graph_window:'graph length', graph_avg:'average', graph_height:'height', graph_line_color:'line color', graph_bg:'background', graph_opacity:'opacity', graph_position:'position',
+        graph_window:'graph length', graph_avg:'average', graph_height:'height', graph_offset:'top offset', graph_line_color:'line color', graph_bg:'background', graph_opacity:'opacity', graph_position:'position',
         hist_usv:'µSv/h HISTORY', avg_usv:'AVERAGE µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'No saved tracks', tracks_section:'TRACKS', note_start:'Log note (optional):', note_edit:'Edit log note:',
@@ -1350,6 +1389,7 @@
         poi_imported_count:(n) => `Imported ${n} points`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Rename', ctx_change_area:'Change area / zoom', ctx_delete:'Delete',
+        trk_pause_title:'Tap PAUSE / hold STOP', trk_stop_title:'Track not saved', trk_stop_save:'SAVE CSV', trk_stop_discard:'DISCARD', roi_fav_detach:'Tap the lit star to detach the heat',
         roi_select_new:'SELECT AREA', roi_select_edit:'EDIT AREA', roi_show:'SHOW', roi_fav_title:'FAVOURITE AREAS', roi_fav_empty:'No favourite areas — mark ☆ in the HEAT tab', roi_new_area:'New area name', roi_new_btn:'NEW AREA',
         roi_import_btn:'IMPORT', roi_no_areas:'No areas. Tap NEW AREA.', roi_blocks:'TRACK BLOCKS',
         roi_name_lbl:'Area name',
@@ -1408,7 +1448,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'ŚREDNIA CPS', ratio_label:'CPS / TŁO', hist_label:'HISTORIA CPS', reset_graph:'RESET WYKRESU', meas_btn:'POMIAR', meas_ref_tag:'ODNIESIENIE', meas_obj:'OBIEKT', meas_res:'RÓŻNICA', meas_ref_fill:'REF', meas_running:'MIERZĘ', cal_btn:"KALIBRUJ", cal_title:"KALIBRACJA", cal_cps60:"ŚREDNIA CPS 60 s", cal_usv_ref:"µSv/h PRZYRZĄDU REFERENCYJNEGO", cal_add:"DODAJ PUNKT", cal_manual:"WPROWADZANIE RĘCZNE", cal_points:"PUNKTY", cal_none:"Brak punktów", cal_active:"AKTYWNA", cal_inactive:"NIEAKTYWNA (min. 3 punkty)", cal_wait:"Czekam na pełne okno 60 s", cal_dev_rate:"Urządzenie wysyła µSv/h – kalibracja nieużywana", cal_invalid:"niezgodny", cal_bad:"Nieprawidłowa wartość", cal_saved:"Zapisano: ", cal_imported:"Zaimportowano punktów: ", cal_import_err:"Błąd importu: ", cal_del_q:"Usunąć punkt?",
         background:'TŁO', cps_unit:'ZLICZEŃ NA SEKUNDĘ', close_hint:'2× DOTKNIJ ABY ZAMKNĄĆ', avg_short:'ŚREDNIA',
-        graph_window:'długość wykresu', graph_avg:'średnia', graph_height:'wysokość', graph_line_color:'kolor linii', graph_bg:'tło', graph_opacity:'przezroczystość', graph_position:'pozycja',
+        graph_window:'długość wykresu', graph_avg:'średnia', graph_height:'wysokość', graph_offset:'odstęp od góry', graph_line_color:'kolor linii', graph_bg:'tło', graph_opacity:'przezroczystość', graph_position:'pozycja',
         hist_usv:'HISTORIA µSv/h', avg_usv:'ŚREDNIA µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Brak zapisanych tras', tracks_section:'TRASY', note_start:'Notatka do logu (opcjonalnie):', note_edit:'Edytuj notatkę logu:',
@@ -1430,6 +1470,7 @@
         poi_imported_count:(n) => `Zaimportowano ${n} punktów`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Zmień nazwę', ctx_change_area:'Zmień obszar / zoom', ctx_delete:'Usuń',
+        trk_pause_title:'Dotknij PAUZA / przytrzymaj STOP', trk_stop_title:'Trasa nie została zapisana', trk_stop_save:'ZAPISZ CSV', trk_stop_discard:'ODRZUĆ', roi_fav_detach:'Dotknij świecącej gwiazdki, aby odłączyć heat',
         roi_select_new:'WYBIERZ OBSZAR', roi_select_edit:'EDYTUJ OBSZAR', roi_show:'POKAŻ', roi_fav_title:'ULUBIONE OBSZARY', roi_fav_empty:'Brak ulubionych obszarów — oznacz ☆ w karcie HEAT', roi_new_area:'Nazwa nowego obszaru',
         roi_new_btn:'NOWY OBSZAR', roi_import_btn:'IMPORT', roi_no_areas:'Brak obszarów. Dotknij NOWY OBSZAR.', roi_blocks:'BLOKI TRAS', roi_name_lbl:'Nazwa obszaru', roi_bounds_lbl:'Granice obszaru:', roi_bounds_none:'Granice nie zostały ustawione',
         roi_select_map:'WYBIERZ NA MAPIE', roi_add_tracks:'DODAJ TRASY', roi_generate:'GENERUJ', roi_share:'UDOSTĘPNIJ',
@@ -1488,7 +1529,7 @@
         // -- GRAF A MERICI VELICINY ---------------------------------
         avg_label:'ÁTLAG CPS', ratio_label:'CPS / HÁTTÉR', hist_label:'CPS ELŐZMÉNYEK',
         reset_graph:'GRAFIKON VISSZAÁLLÍTÁSA', meas_btn:'MÉRÉS', meas_ref_tag:'REFERENCIA', meas_obj:'TÁRGY', meas_res:'KÜLÖNBSÉG', meas_ref_fill:'REF', meas_running:'MÉRÉS', cal_btn:"KALIBRÁLÁS", cal_title:"KALIBRÁCIÓ", cal_cps60:"ÁTLAG CPS 60 s", cal_usv_ref:"REFERENCIAMŰSZER µSv/h", cal_add:"PONT HOZZÁADÁSA", cal_manual:"KÉZI BEVITEL", cal_points:"PONTOK", cal_none:"Nincs pont", cal_active:"AKTÍV", cal_inactive:"INAKTÍV (min. 3 pont)", cal_wait:"Várakozás a teljes 60 s ablakra", cal_dev_rate:"A készülék µSv/h-t küld – kalibráció nincs használva", cal_invalid:"nem illeszkedik", cal_bad:"Érvénytelen érték", cal_saved:"Mentve: ", cal_imported:"Importált pontok: ", cal_import_err:"Importálási hiba: ", cal_del_q:"Pont törlése?", background:'HÁTTÉR', cps_unit:'IMPULZUS MÁSODPERCENKÉNT',
-        close_hint:'2× ÉRINTÉS A BEZÁRÁSHOZ', avg_short:'ÁTLAG', graph_window:'grafikon hossza', graph_avg:'átlag', graph_height:'magasság', graph_line_color:'vonalszín', graph_bg:'háttér',
+        close_hint:'2× ÉRINTÉS A BEZÁRÁSHOZ', avg_short:'ÁTLAG', graph_window:'grafikon hossza', graph_avg:'átlag', graph_height:'magasság', graph_offset:'felső távolság', graph_line_color:'vonalszín', graph_bg:'háttér',
         graph_opacity:'átlátszóság', graph_position:'pozíció', hist_usv:'µSv/h ELŐZMÉNYEK', avg_usv:'ÁTLAG µSv/h',
         // -- TRASY / LOG / POZNAMKY ---------------------------------
         no_tracks:'Nincsenek mentett nyomvonalak', tracks_section:'ÚTVONALAK', note_start:'Napló megjegyzése (opcionális):',
@@ -1510,6 +1551,7 @@
         poi_edit_btn:'Szerkesztés', poi_move_btn:'Áthelyezés', poi_imported_count:(n) => `${n} pont importálva`,
         // -- ROI / HEAT OBLASTI -------------------------------------
         ctx_rename:'Átnevezés', ctx_change_area:'Terület / zoom módosítása', ctx_delete:'Töröl',
+        trk_pause_title:'Érintés SZÜNET / hosszan STOP', trk_stop_title:'Az útvonal nincs mentve', trk_stop_save:'CSV MENTÉSE', trk_stop_discard:'ELVETÉS', roi_fav_detach:'A világító csillag érintésével leválasztod a heatet',
         roi_select_new:'TERÜLET KIVÁLASZTÁSA', roi_select_edit:'TERÜLET MÓDOSÍTÁSA', roi_show:'MEGJELENÍT', roi_fav_title:'KEDVENC TERÜLETEK', roi_fav_empty:'Nincs kedvenc terület — jelöld ☆ jellel a HEAT lapon', roi_new_area:'Új terület neve',
         roi_new_btn:'ÚJ TERÜLET', roi_import_btn:'IMPORT', roi_no_areas:'Nincs terület. Érintse meg ÚJ TERÜLET.', roi_blocks:'ÚTVONAL BLOKKOK', roi_name_lbl:'Terület neve', roi_bounds_lbl:'Terület határok:', roi_bounds_none:'Határok nincsenek beállítva',
         roi_select_map:'KIJELÖLÉS TÉRKÉPEN', roi_add_tracks:'ÚTVONALAK HOZZÁADÁSA', roi_generate:'GENERÁLÁS',
@@ -1674,6 +1716,8 @@
     let mapGraphLineColor = lsGet('map_graph_line_color', '#00ff41');
     let mapGraphBgColor   = lsGet('map_graph_bg_color', '#0a0e0a');
     let mapGraphOpacity   = parseInt(lsGet('map_graph_opacity', '75'));
+    // Odsazeni grafu shora navic — uplatni se jen na celoobrazovkove mape
+    let mapGraphOffset    = parseInt(lsGet('map_graph_offset', '0'));
     let mapGraphCanvas    = null;
 
     // TRASA
@@ -1695,6 +1739,7 @@
     let gpsBuffer           = [];
     let _gpsReconnect       = true;   // při startu čekáme na 3 konzistentní body
     let _trackBreak         = true;   // přerušení trasy po reconnectu — nezakreslit polyline
+    let _trackPaused        = false;  // PAUZA (tlačítko pod ★) — trasa ani LOG se nezaznamenávají
     let _gpsStartBuffer     = [];     // buffer pro ověření startu
     let _gpsReady           = false;  // GPS ready po 3 konzistentních bodech
     const NEARBY_RADIUS_M        = 500000; // hrubý prefiltr velkých vrstev — 500 km okruh
@@ -1902,6 +1947,9 @@
       const linePicker    = document.getElementById('graph-line-color');
       const bgPicker      = document.getElementById('graph-bg-color');
       if (heightSlider)  heightSlider.value  = mapGraphHeight;
+      const _goS = document.getElementById('graph-offset');     if (_goS) _goS.value = mapGraphOffset;
+      const _goV = document.getElementById('graph-offset-val'); if (_goV) _goV.textContent = mapGraphOffset + ' px';
+      const _goL = document.getElementById('graph-lbl-offset'); if (_goL) _goL.textContent = T[LANG].graph_offset;
       const _gwS = document.getElementById('graph-window'); if (_gwS) _gwS.value = graphWindowS;
       const _gaS = document.getElementById('graph-avg');    if (_gaS) _gaS.value = graphAvgS;
       const _gwV = document.getElementById('graph-window-val'); if (_gwV) _gwV.textContent = graphWindowS + ' s';
@@ -1945,7 +1993,7 @@
       const ramLastLog = lsGet('log_was_active', '');
       const ramAgeMin = Math.round((Date.now() - ramTs) / 60000);
       // Zobrazit zálohu jen pokud: existuje, log nebyl aktivní, a záloha je mladší než 12h
-      if (ramSave && !ramLastLog && ramAgeMin < 2) {
+      if (ramSave && !ramLastLog && ramAgeMin < 720) {
         try {
           const pts = JSON.parse(ramSave);
           if (pts && pts.length > 10) {
@@ -2018,15 +2066,10 @@
     // FIX: smoothPoints vrací pole ~4× delší, getX to správně zohledňuje
     // ============================================================
 
-    // Vymazat zálohu při čistém ukončení
+    // Při zavření uložit rozpracovaný log a RAM zálohu trasy.
+    // Záloha se už nemaže — po ukončení aplikace bez uložení ji nabídne další start (do 12 h).
     window.addEventListener('beforeunload', () => {
-      if (!logActive) lsSet('ram_autosave', '');
-      if (logActive) { try { _cfFinishLog(); } catch(e) {} }
-      // Flush log bufferu při zavření
-      if (_logBuffer.length > 0 && logActive && IS_ANDROID && typeof AndroidSerial !== 'undefined') {
-        AndroidSerial.appendCSV(_logBuffer.join(''), trackFilename);
-        _logBuffer = [];
-      }
+      try { window.autoSaveLog(); } catch(e) {}
     });
 
     window.addEventListener('resize', () => {
@@ -2379,6 +2422,10 @@ function startReconnectLoop() {
       // Nespouštět reconnect pokud uživatel nevybral zařízení
       if (!_savedBtDevice) return;
       _reconnectInProgress = false;
+      // v1.4.1: znovupřipojení BT/BLE detektorů řídí CurieService (funguje i se zhasnutým
+      // displejem). JS smyčka zůstává jen pro RadPro (USB), který služba nezkouší.
+      // (stejný výběr jako CurieService.isReconnectable: název obsahuje RadPro nebo RadPro BLE modul)
+      if (!/radpro/i.test(_savedBtDevice) && !/^(HMSoft|HM-10|BT05|MLT-BT05|JDY-08|JDY-09)/i.test(_savedBtDevice)) return;
       // BLE scan trva az 20s — interval 25s aby se skeny neprekryvaly
       const _reconnectInterval = (_savedBtDevice && (
         _savedBtDevice.startsWith('Hledat') ||
@@ -2693,7 +2740,9 @@ window.onCurieError = function(msg) {
         setTimeout(() => { playDisconnectSound(); }, 100);
       }
       // USB odpojení → průvodce; BT výpadek → tiché reconnectování
-      const isUsbDisconnect = msg && (msg.includes('USB') || msg.includes('Timeout') || msg.includes('timeout'));
+      // Jen skutečné USB spojení — BT/BLE chyby často obsahují "timeout"
+      // (SPP: "read failed, socket might closed or timeout") a nesmí otevřít průvodce
+      const isUsbDisconnect = _connType === 'USB' || (msg && msg.includes('USB'));
       if (!_offlineMode && IS_ANDROID && isUsbDisconnect) {
         setTimeout(() => { if (!isConnected) wizOpen(); }, 1000);
       } else if (!_offlineMode && IS_ANDROID && _savedBtDevice) {
@@ -3247,18 +3296,14 @@ function handleTap() {
 function enterBig() {
       bigMode = true; document.body.className = 'big';
       drawBigGraph(); updateBigHeader();
-      if (mapGraphCanvas) {
-        const bigHeader = document.getElementById('big-header');
-        const headerBottom = bigHeader ? bigHeader.getBoundingClientRect().bottom : 0;
-        mapGraphCanvas.style.top = (headerBottom + 4) + 'px';
-      }
+      applyMapGraphTop();
       const el  = document.documentElement;
       const req = el.requestFullscreen || el.webkitRequestFullscreen;
       if (req) req.call(el).catch(() => {});
     }
 function exitBig() {
       bigMode = false; document.body.className = 'normal';
-      if (mapGraphCanvas) mapGraphCanvas.style.top = '10px';
+      applyMapGraphTop();
       const ex = document.exitFullscreen || document.webkitExitFullscreen;
       if (ex) ex.call(document).catch(() => {});
     }
@@ -3431,12 +3476,36 @@ function toggleInfoPanel() {
     }
 
     // ── GRAF A KOMPAS ─────────────────────────────────────
+// Jedine misto, ktere rozhoduje o svisle pozici grafu nad mapou.
+// Odsazeni z nastaveni se pricita jen na celoobrazovkove mape.
+function mapGraphTopPx() {
+      if (document.body.classList.contains('map-fullscreen')) {
+        let sbhCss = 27; // fallback, kdyz Android vysku status baru nevrati
+        try {
+          if (typeof AndroidSerial !== 'undefined' && AndroidSerial.getStatusBarHeight) {
+            const raw = AndroidSerial.getStatusBarHeight();
+            sbhCss = Math.round(raw / (window.devicePixelRatio || 1));
+          }
+        } catch(e) {}
+        const off = isNaN(mapGraphOffset) ? 0 : mapGraphOffset;
+        return sbhCss + 10 + off;
+      }
+      if (document.body.classList.contains('big')) {
+        const bigHeader = document.getElementById('big-header');
+        return (bigHeader ? bigHeader.getBoundingClientRect().bottom : 0) + 4;
+      }
+      return 10;
+    }
+function applyMapGraphTop() {
+      if (!mapGraphCanvas) return;
+      // !important — CSS pravidlo body.map-fullscreen #map-graph-canvas ma taky !important
+      mapGraphCanvas.style.setProperty('top', mapGraphTopPx() + 'px', 'important');
+      updatePoiBtnPos();
+    }
 function initMapGraph() {
       mapGraphCanvas = document.getElementById('map-graph-canvas');
       if (!mapGraphCanvas) return;
-      // Nastavit top podle výšky status baru v plném zobrazení
-      const sbh = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--status-bar-height')) || 0;
-      mapGraphCanvas.style.top = (document.body.classList.contains('big') ? sbh + 10 : 10) + 'px';
+      applyMapGraphTop();
       updateGraphSettings();
       // Interval pro blikání REC tečky
       setInterval(() => { if (mapGraphVisible && logActive) drawMapGraph(); }, 500);
@@ -3450,22 +3519,27 @@ function initMapGraph() {
       }
       drawMapGraph();
       updatePoiBtnPos();
+      initRoiFsBtn();
     }
 function updateGraphSettings() {
       const heightSlider  = document.getElementById('graph-height');
       const opacitySlider = document.getElementById('graph-opacity');
+      const offsetSlider  = document.getElementById('graph-offset');
       const heightVal     = document.getElementById('graph-height-val');
       const opacityVal    = document.getElementById('graph-opacity-val');
+      const offsetVal     = document.getElementById('graph-offset-val');
       const lineColorPicker = document.getElementById('graph-line-color');
       const bgColorPicker   = document.getElementById('graph-bg-color');
 
       if (heightSlider)  { mapGraphHeight  = parseInt(heightSlider.value);  if (heightVal)  heightVal.textContent  = mapGraphHeight + ' px'; }
       if (opacitySlider) { mapGraphOpacity = parseInt(opacitySlider.value); if (opacityVal) opacityVal.textContent = mapGraphOpacity + '%'; }
+      if (offsetSlider)  { mapGraphOffset  = parseInt(offsetSlider.value);  if (offsetVal)  offsetVal.textContent  = mapGraphOffset + ' px'; }
       if (lineColorPicker) mapGraphLineColor = lineColorPicker.value;
       if (bgColorPicker)   mapGraphBgColor   = bgColorPicker.value;
 
       lsSet('map_graph_height',     mapGraphHeight);
       lsSet('map_graph_opacity',    mapGraphOpacity);
+      lsSet('map_graph_offset',     mapGraphOffset);
       lsSet('map_graph_line_color', mapGraphLineColor);
       lsSet('map_graph_bg_color',   mapGraphBgColor);
       saveLayerColors(_currentLayerName);
@@ -3473,6 +3547,7 @@ function updateGraphSettings() {
       if (mapGraphCanvas) {
         mapGraphCanvas.style.height          = mapGraphHeight + 'px';
         mapGraphCanvas.style.backgroundColor = hexToRgba(mapGraphBgColor, mapGraphOpacity / 100);
+        applyMapGraphTop();
         drawMapGraph();
       }
     }
@@ -4443,7 +4518,7 @@ function _cfApplyFix(lat, lon, acc, alt, androidBearing, androidSpeed, meta) {
       // LOG bez detektoru (žádné vzorky) — zapisovat GPS body přímo, 1× za ~1 s
       // Dedup: nezapsat stejný timestamp dvakrát (Android může volat z více GPS providerů)
       const _logNow = Date.now();
-      if (!_cfDetActive() && logActive && trackFilename && IS_ANDROID && typeof AndroidSerial !== 'undefined' && AndroidSerial.appendCSV
+      if (!_cfDetActive() && logActive && trackFilename && !_trackPaused && IS_ANDROID && typeof AndroidSerial !== 'undefined' && AndroidSerial.appendCSV
           && (_logNow - (_lastLogTs || 0)) >= 800) {
         _lastLogTs = _logNow;
         const _q    = (meta && meta.q !== undefined && meta.q !== null) ? meta.q : '';
@@ -4774,6 +4849,7 @@ function _cfCloseSecond(force) {
       const sec = _cfSec;
       _cfSec = null;
       if (!sec || sec.dt <= 0) return;
+      if (_trackPaused) return;   // PAUZA — LOG nezapisuje řádky
       if (!force && !(logActive && trackFilename)) return;
       _cfRowQueue.push({
         t: sec.key * 1000 + 500,
@@ -4848,18 +4924,40 @@ function _cfLogPush(line) {
       allPointsCount++;
       const logSpan = document.getElementById('log-status');
       if (logSpan && logActive) logSpan.innerHTML = `LOG: ${allPointsCount} bodů `;
-      if (_logBuffer.length >= LOG_BUFFER_SIZE && IS_ANDROID && typeof AndroidSerial !== 'undefined' && AndroidSerial.appendCSV) {
-        const _batch = _logBuffer.join('');
-        const _file  = trackFilename;
-        _logBuffer = [];
-        setTimeout(() => { AndroidSerial.appendCSV(_batch, _file); }, 0);
-      }
+      // Zápis hned (ne přes setTimeout) — pořadí dávek musí odpovídat pořadí volání,
+      // Kotlin je zapisuje jednou frontou
+      if (_logBuffer.length >= LOG_BUFFER_SIZE) _cfFlushLogBuffer();
+    }
+// Zapsat buffer logu na disk (bez ukončení logu)
+function _cfFlushLogBuffer() {
+      if (!_logBuffer.length || !trackFilename) return;
+      if (!IS_ANDROID || typeof AndroidSerial === 'undefined' || !AndroidSerial.appendCSV) return;
+      const _batch = _logBuffer.join('');
+      _logBuffer = [];
+      AndroidSerial.appendCSV(_batch, trackFilename);
     }
 // Ukončení logu: dopsat rozpracovanou sekundu a všechny čekající řádky
 function _cfFinishLog() {
       _cfCloseSecond(true);
       _cfFlushRows(true);
     }
+// Aplikace jde na pozadí — zapsat buffer logu (log běží dál)
+window.cfFlushLog = function() {
+      try { if (logActive) _cfFlushLogBuffer(); } catch(e) { console.warn('cfFlushLog:', e); }
+    };
+// Ukončení aplikace (Odpojit v notifikaci, swipe, zavření): dopsat rozpracovanou sekundu,
+// řádky čekající na polohu a buffer; bez LOGu uložit RAM zálohu trasy
+window.autoSaveLog = function() {
+      try {
+        if (logActive && trackFilename) {
+          _cfFinishLog();
+          _cfFlushLogBuffer();
+        } else if (trackPoints.length > 0) {
+          lsSet('ram_autosave', JSON.stringify(trackPoints));
+          lsSet('ram_autosave_ts', Date.now());
+        }
+      } catch(e) { console.warn('autoSaveLog:', e); }
+    };
 // Volba zdroje polohy: X20 má přednost, mobil při výpadku, návrat po CF_ROVER_RETURN_N fixech
 function _cfUpdateSrc() {
       const now = Date.now();
@@ -5048,6 +5146,7 @@ window.onCurieGPSError = function(msg) {
       document.getElementById('gps-dot').classList.remove('active');
     };
 function addTrackPoint(lat, lon, cps, tMs) {
+      if (_trackPaused) return;   // PAUZA — trasa se nezaznamenává ani nekreslí
       const ts    = tMs ? _cfFmtTs(tMs) : localTimestamp();
       const acc   = lastGpsAcc !== null ? lastGpsAcc.toFixed(1) : '';
       const point = { lat, lon, cps, ts };
@@ -5651,7 +5750,7 @@ function updateLogStatus() {
         logSpan.className = '';
         logSpan.innerHTML = 'LOG: OFF';
         if (recDot) recDot.classList.remove('active');
-      } else if (!isConnected || lastLat === null) {
+      } else if (!isConnected || lastLat === null || _trackPaused) {
         logSpan.className = 'log-pauza';
         logSpan.innerHTML = 'LOG: PAUZA';
         if (recDot) recDot.classList.remove('active');
@@ -5681,11 +5780,7 @@ function _doStopLog() {
       _lastDailyKmLat = null;
       _lastDailyKmLon = null;
       // Flush zbývajícího bufferu před zastavením
-      if (_logBuffer.length > 0 && IS_ANDROID && typeof AndroidSerial !== 'undefined') {
-        const _batch = _logBuffer.join('');
-        _logBuffer = [];
-        AndroidSerial.appendCSV(_batch, trackFilename);
-      }
+      _cfFlushLogBuffer();
       const btn = document.getElementById('btn-log');
       btn.textContent = 'LOG';
       btn.classList.remove('active');
@@ -5733,6 +5828,179 @@ function _doStartLog() {
         btn.classList.add('active');
         updateLogStatus();
       });
+    }
+// ============================================================
+// PAUZA / STOP živé trasy (tlačítko pod ★ na mapě)
+// Klepnutí = PAUZA (přepínač), dlouhý stisk = STOP
+// ============================================================
+function cfTrackPauseToggle() {
+      _trackPaused = !_trackPaused;
+      if (_trackPaused) {
+        // Data naměřená před pauzou hned na disk
+        if (logActive) _cfFlushLogBuffer();
+      } else {
+        // Po obnovení nekreslit čáru přes mezeru
+        _trackBreak = true;
+        _lastDailyKmLat = null;
+        _lastDailyKmLon = null;
+      }
+      _cfUpdatePauseBtn();
+      updateLogStatus();
+    }
+function _cfUpdatePauseBtn() {
+      const btn = document.getElementById('trk-pause-btn');
+      if (!btn) return;
+      btn.textContent = _trackPaused ? '▶' : '⏸';
+      btn.classList.toggle('paused', _trackPaused);
+      btn.title = T[LANG].trk_pause_title;
+    }
+// Smazat živou trasu z paměti i z mapy (aplikace běží dál)
+function _cfClearLiveTrack() {
+      trackPoints = [];
+      _trackSegLayers = [];
+      if (trackLayer) trackLayer.clearLayers();
+      _cfDrawQueue = [];
+      _trackBreak = true;
+      _lastDailyKmLat = null;
+      _lastDailyKmLon = null;
+      lsSet('ram_autosave', '');
+      lsSet('ram_autosave_ts', '0');
+    }
+function cfTrackStop() {
+      const hadLog  = logActive;
+      const hasHeat = _roiHeatVisible && !!_roiHeatFile;
+      const finish = () => {
+        _cfClearLiveTrack();
+        _trackPaused = false;
+        _cfUpdatePauseBtn();
+        updateLogStatus();
+      };
+      if (hadLog) _doStopLog();                                       // ukončí LOG jako dnes
+      if (hasHeat && trackPoints.length) roiAutoSave(_roiHeatFile);   // trasa do zobrazené heat
+      if (hadLog || hasHeat || !trackPoints.length) { finish(); return; }
+      _cfStopDialog(finish);
+    }
+// STOP bez LOGu a bez heat: trasa není uložená — ULOŽIT CSV / ZAHODIT / ZRUŠIT
+function _cfStopDialog(finish) {
+      const overlay = document.getElementById('cf-dialog-overlay');
+      const msgEl   = document.getElementById('cf-dialog-msg');
+      const btnYes  = document.getElementById('cf-dialog-yes');
+      const btnNo   = document.getElementById('cf-dialog-no');
+      const inputEl = document.getElementById('cf-dialog-input');
+      if (!overlay || !msgEl || !btnYes || !btnNo) return;
+      let btnAll = document.getElementById('cf-dialog-all');
+      if (!btnAll) {
+        btnAll = document.createElement('button');
+        btnAll.id = 'cf-dialog-all';
+        btnAll.style.cssText = 'flex:1;font-family:Share Tech Mono,monospace;font-size:0.75rem;padding:10px;cursor:pointer;border-radius:4px;text-transform:uppercase;border:1px solid #ffb300;background:rgba(255,179,0,0.1);color:#ffb300;';
+        btnNo.parentNode.insertBefore(btnAll, btnNo);
+      }
+      const orig = {
+        yesTxt: btnYes.textContent, noTxt: btnNo.textContent, allTxt: btnAll.textContent,
+        yes: btnYes.onclick, no: btnNo.onclick, all: btnAll.onclick
+      };
+      if (inputEl) { inputEl.value = ''; inputEl.style.display = 'block'; }
+      msgEl.innerHTML = '<b>' + _htmlEscape(T[LANG].trk_stop_title) + '</b>';
+      btnYes.textContent = T[LANG].trk_stop_save;
+      btnAll.textContent = T[LANG].trk_stop_discard;
+      btnAll.style.display = '';
+      btnNo.style.display = '';
+      btnNo.textContent = T[LANG].btn_cancel;
+      const cleanup = () => {
+        overlay.classList.remove('visible');
+        if (inputEl) inputEl.style.display = 'none';
+        btnYes.textContent = orig.yesTxt; btnNo.textContent = orig.noTxt; btnAll.textContent = orig.allTxt;
+        btnYes.onclick = orig.yes; btnNo.onclick = orig.no; btnAll.onclick = orig.all;
+        btnAll.style.display = 'none';
+      };
+      btnYes.onclick = () => {
+        const v = inputEl ? inputEl.value.trim() : '';
+        cleanup();
+        _doSaveRAM(v, false);   // zápis z trackPoints proběhne hned, pak lze trasu smazat
+        finish();
+      };
+      btnAll.onclick = () => { cleanup(); finish(); };
+      btnNo.onclick  = () => { cleanup(); };
+      overlay.classList.add('visible');
+      if (inputEl) setTimeout(() => inputEl.focus(), 100);
+    }
+function cfTrackAddMapControl() {
+      if (!leafletMap || document.getElementById('trk-pause-btn')) return;
+      const PauseCtrl = L.Control.extend({
+        options: { position: 'topright' },
+        onAdd: function () {
+          const wrap = L.DomUtil.create('div', 'leaflet-control roi-fav-ctrl');
+          const btn  = L.DomUtil.create('div', 'roi-fav-btn trk-pause-btn', wrap);
+          btn.id = 'trk-pause-btn';
+          L.DomEvent.disableClickPropagation(wrap);
+          L.DomEvent.disableScrollPropagation(wrap);
+          const LONG_MS = 600;
+          let timer = null, longFired = false;
+          const start = () => {
+            longFired = false;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              timer = null;
+              longFired = true;
+              if (navigator.vibrate) navigator.vibrate(60);
+              cfTrackStop();
+            }, LONG_MS);
+          };
+          const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+          btn.addEventListener('touchstart', start, { passive: true });
+          btn.addEventListener('touchend', cancel);
+          btn.addEventListener('touchcancel', cancel);
+          btn.addEventListener('mousedown', start);
+          btn.addEventListener('mouseup', cancel);
+          btn.addEventListener('mouseleave', cancel);
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (longFired) { longFired = false; return; }   // po dlouhém stisku žádná pauza
+            cfTrackPauseToggle();
+          });
+          return wrap;
+        }
+      });
+      new PauseCtrl().addTo(leafletMap);
+      _cfUpdatePauseBtn();
+    }
+// ============================================================
+// AKTIVNÍ HEAT — zapamatování, načtení po startu, odpojení
+// localStorage 'roi_active_heat' = {"f": soubor, "v": zobrazená}
+// ============================================================
+function roiActiveStore(visible) {
+      if (!_roiHeatFile) { lsSet('roi_active_heat', ''); return; }
+      lsSet('roi_active_heat', JSON.stringify({ f: _roiHeatFile, v: !!visible }));
+    }
+function roiRestoreActiveHeat() {
+      let st = null;
+      try { st = JSON.parse(lsGet('roi_active_heat', '') || 'null'); } catch(e) { st = null; }
+      if (!st || !st.f || _roiHeatFile) return;
+      if (!IS_ANDROID || typeof AndroidSerial === 'undefined') return;
+      let data = null;
+      try { data = roiParseHeader(AndroidSerial.readROI(st.f)); } catch(e) { data = null; }
+      if (!data) { lsSet('roi_active_heat', ''); return; }   // oblast mezitím smazána
+      _roiHeatFile = st.f;
+      if (!st.v) return;                                      // aktivní, ale skrytá
+      _roiOpenFile = st.f;
+      _roiOpenData = data;
+      roiGenerateAndShow(true);                               // bez přepnutí záložky a posunu mapy
+    }
+// Odpojit aktivní heat: uložit trasu, skrýt, zrušit vazbu (už se do ní neukládá, po startu se nenačte)
+function roiDetachHeat() {
+      if (_roiHeatVisible && _roiHeatFile) roiAutoSave(_roiHeatFile);
+      if (_roiHeatCanvas) { leafletMap.removeLayer(_roiHeatCanvas); _roiHeatCanvas = null; }
+      if (_roiBoundsRect) { leafletMap.removeLayer(_roiBoundsRect); _roiBoundsRect = null; }
+      _roiHeatVisible = false;
+      _roiHeatFile = null;
+      _roiOpenFile = null;
+      _roiOpenData = null;
+      lsSet('roi_active_heat', '');
+      const btn = document.getElementById('btn-roi-map');
+      if (btn) btn.classList.remove('active');
+      roiFsBtnSync();
+      roiRenderList(_roiList);
+      roiFavMenuRender();
     }
 function toggleCurrentTrackVisible() {
       _currentTrackVisible = !_currentTrackVisible;
@@ -5912,7 +6180,10 @@ function updatePoiBtnPos() {
       const poiBtn = document.getElementById('poi-btn');
       if (!poiBtn) return;
       const _h = isNaN(mapGraphHeight) ? 80 : mapGraphHeight;
-      poiBtn.style.top = mapGraphVisible ? (_h + 16) + 'px' : '10px';
+      // Navazano na skutecnou pozici grafu, ne na pevnych 10 px shora —
+      // jinak by tlacitko pri odsazeni grafu zustalo viset na grafu
+      const _top = typeof mapGraphTopPx === 'function' ? mapGraphTopPx() : 10;
+      poiBtn.style.top = mapGraphVisible ? (_top + _h + 6) + 'px' : '10px';
     }
 function poiInit() {
       poiLayer = L.layerGroup().addTo(leafletMap);
@@ -6002,6 +6273,7 @@ function poiAddDialogAt(lat, lon) {
             poiPoints.push(pt);
             poiSaveToFile(); poiDrawMarker(pt);
             if (logActive && trackFilename && IS_ANDROID && typeof AndroidSerial !== 'undefined' && AndroidSerial.appendCSV)
+              _cfFlushLogBuffer();   // POI za již naměřené řádky, ne před ně
               AndroidSerial.appendCSV(`${pt.ts},${lat.toFixed(6)},${lon.toFixed(6)},0,1,${name},${selectedIcon}\n`, trackFilename);
           });
         });
@@ -6065,6 +6337,7 @@ function poiAddDialog() {
             poiSaveToFile();
             poiDrawMarker(pt);
             if (logActive && trackFilename && IS_ANDROID && typeof AndroidSerial !== 'undefined' && AndroidSerial.appendCSV) {
+              _cfFlushLogBuffer();   // POI za již naměřené řádky, ne před ně
               AndroidSerial.appendCSV(`${pt.ts},${pt.lat.toFixed(6)},${pt.lon.toFixed(6)},0,1,${pt.name},${pt.icon}\n`, trackFilename);
             }
           });
@@ -7476,8 +7749,10 @@ function roiMapToggle() {
         if (_roiHeatCanvas) { leafletMap.removeLayer(_roiHeatCanvas); _roiHeatCanvas = null; }
         if (_roiBoundsRect) { leafletMap.removeLayer(_roiBoundsRect); _roiBoundsRect = null; }
         _roiHeatVisible = false;
+        roiActiveStore(false);   // zůstává aktivní (skrytá), po startu se nezobrazí
         const btn = document.getElementById('btn-roi-map');
         if (btn) btn.classList.remove('active');
+        roiFsBtnSync();
       } else {
         // Zobrazit — pouzit _roiOpenFile nebo _roiHeatFile
         const targetFile = _roiOpenFile || _roiHeatFile;
@@ -7663,8 +7938,20 @@ function roiAutoSave(filename) {
         if (_roiOpenFile === filename && _roiOpenData) {
           data = _roiOpenData;
         } else {
-          data = roiParseHeader(AndroidSerial.readROI(filename));
-          if (!data) return 0;
+          // Prazdne cteni (chyba souboru nebo prilis velky obsah pres JS bridge) vraci
+          // z roiParseHeader prazdny objekt {} — a ten je truthy. Bez teto pojistky by
+          // roiAppendTrackToData zalozil nove blocks a roiSave prepsal celou oblast
+          // jen aktualni trasou, bez jmena a bez bounds. Vcetne zalohy v backup/heat.
+          const raw = AndroidSerial.readROI(filename);
+          if (!raw || !raw.trim()) {
+            console.warn('roiAutoSave: prázdné čtení oblasti, ukládání přeskočeno:', filename);
+            return 0;
+          }
+          data = roiParseHeader(raw);
+          if (!data || !data.blocks) {
+            console.warn('roiAutoSave: oblast se nepodařilo načíst, ukládání přeskočeno:', filename);
+            return 0;
+          }
         }
         const r = roiAppendTrackToData(data, filename);
         if (r.n) roiStatus(T[LANG].roi_autosaved(r.n, localTimestamp().substring(11, 16)));
@@ -7675,6 +7962,34 @@ function roiAutoSave(filename) {
       }
     }
 setInterval(() => { if (_roiHeatVisible && _roiHeatFile) roiAutoSave(_roiHeatFile); }, 60000);
+
+// Tlacitko HEAT na celoobrazovkove mape — dela totez co dlouhy stisk HEAT v liste
+// (ulozi nove body aktualni trasy do oblasti a vygeneruje heat). Lista je ve
+// fullscreenu skryta, takze jinak se k tomu nelze dostat.
+function roiFsBtnSync() {
+      const b = document.getElementById('roi-fs-btn');
+      if (!b) return;
+      if (_roiHeatVisible) b.classList.add('active');
+      else b.classList.remove('active');
+    }
+function roiFsBtnTap() {
+      // Kdyz neni zadna oblast zobrazena ani otevrena, vzit naposledy aktivni
+      if (!_roiOpenFile && !_roiHeatFile) {
+        try {
+          const st = JSON.parse(lsGet('roi_active_heat', 'null'));
+          if (st && st.f) _roiHeatFile = st.f;
+        } catch(e) {}
+      }
+      roiLongPressGenerateAndSave();
+      setTimeout(roiFsBtnSync, 300);
+    }
+function initRoiFsBtn() {
+      const b = document.getElementById('roi-fs-btn');
+      if (!b) return;
+      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); roiFsBtnTap(); });
+      b.addEventListener('touchstart', (e) => { e.stopPropagation(); }, { passive: true });
+      roiFsBtnSync();
+    }
 function roiShowTrackDialog(targetFile) {
       const dotcene = _roiList.filter(r => {
         if (!r.bounds || !trackPoints || trackPoints.length === 0) return false;
@@ -7760,23 +8075,39 @@ function roiAddCurrentTrackToAll(filenames) {
     // velikosti canvasu ani paměti).
     // ------------------------------------------------------------------
     function _roiHeatBuildIndex(pts) {
-      const BUCKET_DEG = 0.01; // ~1,1 km — hrubé prostorové kbelíky pro rychlé hledání
+      // ~55 m — kbelík musí být menší než dlaždice, jinak se pro každou dlaždici prochází
+      // celá oblast (při 1,1 km kbelíku to u 175 tis. bodů byly desítky milionů iterací/dlaždici)
+      const BUCKET_DEG = 0.0005;
       const idx = {};
+      let rMin = Infinity, rMax = -Infinity, cMin = Infinity, cMax = -Infinity;
       for (const p of pts) {
-        const key = Math.floor(p.lat / BUCKET_DEG) + ',' + Math.floor(p.lon / BUCKET_DEG);
+        const r = Math.floor(p.lat / BUCKET_DEG), c = Math.floor(p.lon / BUCKET_DEG);
+        const key = r + ',' + c;
         (idx[key] || (idx[key] = [])).push(p);
+        if (r < rMin) rMin = r;
+        if (r > rMax) rMax = r;
+        if (c < cMin) cMin = c;
+        if (c > cMax) cMax = c;
       }
-      return { idx, BUCKET_DEG };
+      return { idx, BUCKET_DEG, rMin, rMax, cMin, cMax };
     }
     function _roiHeatQueryIndex(index, lat0, lat1, lon0, lon1) {
-      const { idx, BUCKET_DEG } = index;
-      const r0 = Math.floor(lat0 / BUCKET_DEG), r1 = Math.floor(lat1 / BUCKET_DEG);
-      const c0 = Math.floor(lon0 / BUCKET_DEG), c1 = Math.floor(lon1 / BUCKET_DEG);
+      const { idx, BUCKET_DEG, rMin, rMax, cMin, cMax } = index;
       const out = [];
+      if (rMin > rMax || cMin > cMax) return out;
+      // Rozsah omezen na skutečně obsazené kbelíky — při velkém oddálení by se jinak
+      // procházely desetitisíce prázdných kbelíků
+      const r0 = Math.max(rMin, Math.floor(lat0 / BUCKET_DEG));
+      const r1 = Math.min(rMax, Math.floor(lat1 / BUCKET_DEG));
+      const c0 = Math.max(cMin, Math.floor(lon0 / BUCKET_DEG));
+      const c1 = Math.min(cMax, Math.floor(lon1 / BUCKET_DEG));
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) {
           const bucket = idx[r + ',' + c];
-          if (bucket) out.push(...bucket);
+          if (!bucket) continue;
+          // Bez push(...bucket) — spread přes ~100 tis. argumentů skončí RangeError
+          // a dlaždice se vrátí prázdná
+          for (let i = 0; i < bucket.length; i++) out.push(bucket[i]);
         }
       }
       return out;
@@ -7929,6 +8260,8 @@ function roiGenerateAndShow(fromMapBtn) {
           }).addTo(leafletMap);
           _roiHeatVisible = true;
           _roiHeatFile    = _roiOpenFile;
+          roiActiveStore(true);
+          roiFsBtnSync();
           // Prekreslit trasy nad heatmapu
           if (typeof redrawSavedTracks === 'function' && savedSelection.length > 0) redrawSavedTracks();
           if (typeof redrawTrack === 'function' && trackPoints.length > 0) redrawTrack();
@@ -8747,19 +9080,26 @@ function roiFavMenuRender() {
       if (!el || !el.classList.contains('open')) return;
       if (_roiList.length === 0) roiLoadList();
       const favs = roiFavGet();
-      const items = _roiList.filter(r => favs.includes(r.filename));
+      // Oblíbené + aktivní heat (i když mezi oblíbenými není)
+      const items = _roiList.filter(r => favs.includes(r.filename) || r.filename === _roiHeatFile);
       const title = '<div class="roi-fav-title">' + _htmlEscape(T[LANG].roi_fav_title || 'OBLÍBENÉ OBLASTI') + '</div>';
       if (!items.length) {
         el.innerHTML = title + '<div class="roi-fav-empty">' + _htmlEscape(T[LANG].roi_fav_empty || 'Žádné oblíbené oblasti') + '</div>';
         return;
       }
-      el.innerHTML = title + items.map(r =>
-        '<div class="roi-fav-item' + (_roiHeatVisible && _roiHeatFile === r.filename ? ' active' : '') + '" data-fn="' + _htmlEscape(r.filename) + '">★ ' + _htmlEscape(r.name) + '</div>'
-      ).join('');
+      const hint = _roiHeatFile ? '<div class="roi-fav-hint">' + _htmlEscape(T[LANG].roi_fav_detach) + '</div>' : '';
+      el.innerHTML = title + hint + items.map(r => {
+        const act = r.filename === _roiHeatFile;
+        return '<div class="roi-fav-item' + (act && _roiHeatVisible ? ' active' : '') + '" data-fn="' + _htmlEscape(r.filename) + '">'
+          + '<span class="roi-fav-mstar' + (act ? ' on' : '') + '" data-star="1">★</span>' + _htmlEscape(r.name) + '</div>';
+      }).join('');
       el.querySelectorAll('.roi-fav-item').forEach(it => {
         it.addEventListener('click', (e) => {
           e.stopPropagation();
           const fn = it.getAttribute('data-fn');
+          const onStar = e.target && e.target.getAttribute && e.target.getAttribute('data-star') === '1';
+          // Klepnutí na svítící hvězdu aktivní heat = odpojit
+          if (onStar && fn && fn === _roiHeatFile) { roiDetachHeat(); return; }
           roiFavMenuClose();
           if (fn) roiQuickShow(fn);
         });
@@ -9508,23 +9848,34 @@ function ddSize(druh){return druh==='Pinka'?10:druh==='Propad'?12:14;}
 // canvasu ani paměti).
 // ------------------------------------------------------------------
 function _roiHeatBuildIndex(pts){
-  const BUCKET_DEG=0.01; // ~1,1 km — hrubé prostorové kbelíky pro rychlé hledání
+  const BUCKET_DEG=0.0005; // ~55 m — kbelík menší než dlaždice, jinak se pro každou dlaždici prochází celá oblast
   const idx={};
+  let rMin=Infinity,rMax=-Infinity,cMin=Infinity,cMax=-Infinity;
   for(const p of pts){
-    const key=Math.floor(p.lat/BUCKET_DEG)+','+Math.floor(p.lon/BUCKET_DEG);
+    const r=Math.floor(p.lat/BUCKET_DEG),c=Math.floor(p.lon/BUCKET_DEG);
+    const key=r+','+c;
     (idx[key]||(idx[key]=[])).push(p);
+    if(r<rMin)rMin=r;
+    if(r>rMax)rMax=r;
+    if(c<cMin)cMin=c;
+    if(c>cMax)cMax=c;
   }
-  return {idx,BUCKET_DEG};
+  return {idx,BUCKET_DEG,rMin,rMax,cMin,cMax};
 }
 function _roiHeatQueryIndex(index,lat0,lat1,lon0,lon1){
-  const {idx,BUCKET_DEG}=index;
-  const r0=Math.floor(lat0/BUCKET_DEG),r1=Math.floor(lat1/BUCKET_DEG);
-  const c0=Math.floor(lon0/BUCKET_DEG),c1=Math.floor(lon1/BUCKET_DEG);
+  const {idx,BUCKET_DEG,rMin,rMax,cMin,cMax}=index;
   const out=[];
+  if(rMin>rMax||cMin>cMax)return out;
+  const r0=Math.max(rMin,Math.floor(lat0/BUCKET_DEG));
+  const r1=Math.min(rMax,Math.floor(lat1/BUCKET_DEG));
+  const c0=Math.max(cMin,Math.floor(lon0/BUCKET_DEG));
+  const c1=Math.min(cMax,Math.floor(lon1/BUCKET_DEG));
   for(let r=r0;r<=r1;r++){
     for(let c=c0;c<=c1;c++){
       const bucket=idx[r+','+c];
-      if(bucket)out.push(...bucket);
+      if(!bucket)continue;
+      // Bez push(...bucket) — spread přes ~100 tis. argumentů skončí RangeError
+      for(let i=0;i<bucket.length;i++)out.push(bucket[i]);
     }
   }
   return out;
@@ -10794,6 +11145,7 @@ function setLang(lang) {
       const _trasBtnImp = _e('poi-trasa-btn-import'); if (_trasBtnImp) _trasBtnImp.textContent = L.btn_import || 'IMPORT';
       const _offDl = _e('offline-btn-download'); if (_offDl) _offDl.textContent = L.btn_download || 'STÁHNOUT';
       const _gh = _e('graph-lbl-height');  if (_gh) _gh.textContent  = L.graph_height || 'výška';
+      const _gof = _e('graph-lbl-offset'); if (_gof) _gof.textContent = L.graph_offset || 'odsazení shora';
       const _gc = _e('graph-lbl-color');   if (_gc) _gc.textContent  = L.graph_line_color || 'barva čáry';
       const _gb = _e('graph-lbl-bg');      if (_gb) _gb.textContent  = L.graph_bg || 'pozadí';
       const _go = _e('graph-lbl-opacity'); if (_go) _go.textContent  = L.graph_opacity || 'průhlednost';
@@ -10853,6 +11205,10 @@ function initMap() {
       ).addTo(leafletMap);
       // Oblíbené heat oblasti — tlačítko ★ pod výběrem podkladu
       roiFavAddMapControl();
+      // PAUZA / STOP živé trasy — pod ★
+      cfTrackAddMapControl();
+      // Poslední aktivní heat — načíst a zobrazit (po dokončení inicializace mapy)
+      setTimeout(() => { try { roiRestoreActiveHeat(); } catch(e) { console.warn('roiRestoreActiveHeat:', e); } }, 1500);
 
       leafletMap.on('baselayerchange', (e) => {
         saveLayerColors(_currentLayerName);
@@ -10997,24 +11353,16 @@ function initMap() {
           document.body.classList.add('map-fullscreen');
           const req = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
           if (req) req.call(document.documentElement).catch(() => {});
-          // Posunout graf pod status bar - přečíst přímo z AndroidSerial
-          if (mapGraphCanvas) {
-            let sbhCss = 27; // fallback pro tento telefon
-            try {
-              if (typeof AndroidSerial !== 'undefined' && AndroidSerial.getStatusBarHeight) {
-                const raw = AndroidSerial.getStatusBarHeight();
-                sbhCss = Math.round(raw / (window.devicePixelRatio || 1));
-              }
-            } catch(e) {}
-            mapGraphCanvas.style.setProperty('top', (sbhCss + 10) + 'px', 'important');
-          }
+          // Graf pod status bar + odsazeni z nastaveni
+          applyMapGraphTop();
+          roiFsBtnSync();
         } else {
           tabMap.classList.remove('map-fullscreen');
           document.body.classList.remove('map-fullscreen');
           const ex = document.exitFullscreen || document.webkitExitFullscreen;
           if (ex) ex.call(document).catch(() => {});
           // Vrátit graf na původní pozici
-          if (mapGraphCanvas) mapGraphCanvas.style.top = '10px';
+          applyMapGraphTop();
         }
         setTimeout(() => { leafletMap.invalidateSize(); drawMapGraph(); }, 150);
       };
@@ -11037,7 +11385,7 @@ function initMap() {
         // ovládacích prvcích mapy, popupech a panelech nad mapou
         const _t = e.target;
         if (!_t || !_t.closest || !_t.closest('#map') ||
-            _t.closest('.leaflet-control, .leaflet-popup, button, input, select, canvas#compass-canvas')) return;
+            _t.closest('.leaflet-control, .leaflet-popup, button, input, select, canvas#compass-canvas, #roi-fs-btn')) return;
         _mlTimer = setTimeout(() => {
           if (!_mlMoved && !infoPanelOpen) toggleMapFullscreen();
         }, 700);
