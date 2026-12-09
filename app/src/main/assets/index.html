@@ -3502,6 +3502,44 @@ function applyMapGraphTop() {
       mapGraphCanvas.style.setProperty('top', mapGraphTopPx() + 'px', 'important');
       updatePoiBtnPos();
     }
+// Svisly posun stredu mapy dolu, aby GPS marker nezustal pod grafem
+// a aby nad nim zbyl kus mapy ve smeru chuze. Jen celoobrazovkova mapa.
+function mapGpsShiftPx() {
+      if (!leafletMap || !mapGraphVisible) return 0;
+      if (!document.body.classList.contains('map-fullscreen')) return 0;
+      const H = leafletMap.getSize().y;
+      if (!H) return 0;
+      const h      = isNaN(mapGraphHeight) ? 80 : mapGraphHeight;
+      const bottom = mapGraphTopPx() + h;
+      let target   = bottom + 0.20 * H;   // kousek nize pod grafem
+      const limit  = 0.78 * H;            // marker nesmi spadnout na spodni okraj
+      if (target > limit) target = limit;
+      const shift = target - H / 2;
+      return shift > 0 ? shift : 0;
+    }
+// Stred mapy pro dany GPS bod — posunuty tak, aby marker sedel pod grafem.
+// Smer posunu se bere z aktualniho natoceni mapy (containerPointToLatLng),
+// takze to plati i ve follow modu s rotaci. zoom = cilovy zoom (nepovinny).
+function _gpsViewCenter(lat, lon, zoom) {
+      const ll = L.latLng(lat, lon);
+      if (!leafletMap) return ll;
+      const dy = mapGpsShiftPx();
+      if (!dy) return ll;
+      const z0 = leafletMap.getZoom();
+      const sz = leafletMap.getSize();
+      // bod, ktery je prave ted dy px nad stredem obrazovky
+      const up = leafletMap.containerPointToLatLng(L.point(sz.x / 2, sz.y / 2 - dy));
+      const d  = leafletMap.project(up, z0).subtract(leafletMap.project(leafletMap.getCenter(), z0));
+      const z  = (typeof zoom === 'number') ? zoom : z0;
+      return leafletMap.unproject(leafletMap.project(ll, z).add(d), z);
+    }
+// Prestredit na posledni GPS pozici po zmene geometrie grafu — jen ve follow modu.
+function recenterGpsAfterGraphChange() {
+      if (!leafletMap) return;
+      if (compassMode !== 'follow' || _followPaused) return;
+      if (lastLat === null || lastLon === null) return;
+      leafletMap.setView(_gpsViewCenter(lastLat, lastLon), leafletMap.getZoom(), { animate: false });
+    }
 function initMapGraph() {
       mapGraphCanvas = document.getElementById('map-graph-canvas');
       if (!mapGraphCanvas) return;
@@ -3549,6 +3587,7 @@ function updateGraphSettings() {
         mapGraphCanvas.style.backgroundColor = hexToRgba(mapGraphBgColor, mapGraphOpacity / 100);
         applyMapGraphTop();
         drawMapGraph();
+        recenterGpsAfterGraphChange();
       }
     }
 function toggleMapGraph() {
@@ -3564,6 +3603,7 @@ function toggleMapGraph() {
         if (mapGraphCanvas) mapGraphCanvas.style.display = 'none';
         if (btn) btn.classList.remove('active');
       }
+      recenterGpsAfterGraphChange();
     }
 function drawMapGraph() {
       if (!mapGraphCanvas || !mapGraphVisible) return;
@@ -3593,13 +3633,26 @@ function drawMapGraph() {
       const getX = i => _gg.xs[i];
       const getY = v  => H - ((v - mn) / rng) * (H - 4) - 2;
 
-      // Hodnota vlevo nahoře — CPS nebo µSv/h podle módu
+      // Hodnota vlevo nahoře — velká CPS (nebo µSv/h podle módu),
+      // pod ní malá hodnota v druhé jednotce. µSv/h ze zařízení s RATE=,
+      // jinak dopočtená z kalibrace — stejně jako hlavní displej.
+      const _mgCps      = _lastCpsDisp || lastCps;
+      const _mgRateOk   = lastRate > 0 && (Date.now() - lastRateTs < 2000);
+      const _mgUsvRaw   = _mgRateOk ? lastRate
+                        : ((!deviceHasRate && calActive()) ? calConvert(_mgCps) : null);
+      const _mgUsvOk    = _mgUsvRaw !== null && _mgUsvRaw !== undefined && !isNaN(_mgUsvRaw) && _mgUsvRaw > 0;
+      const _mgBigUsv   = displayUsv && _mgUsvOk;
+      const cpsText = _mgBigUsv ? (fmtVal(_mgUsvRaw) + ' µSv/h')
+                                : (_mgCps > 0 ? fmtVal(_mgCps) + ' CPS' : '--');
+      let subText = '';
+      if (_mgBigUsv) { if (_mgCps > 0) subText = fmtVal(_mgCps) + ' CPS'; }
+      else if (_mgUsvOk) { subText = fmtVal(_mgUsvRaw) + ' µSv/h'; }
+
+      // REC tečka vlevo od hodnoty — bliká každých 500ms
+      const recVisible = logActive && isConnected && lastLat !== null;
+      const _mgX = recVisible ? 24 : 8;
       ctx.font      = 'bold 1.6rem Orbitron, monospace';
       ctx.fillStyle = mapGraphLineColor;
-      const _mapVal = displayUsv && lastRate > 0 ? fmtVal(lastRate) + ' µSv/h' : (lastCps > 0 ? fmtVal(_lastCpsDisp || lastCps) + ' CPS' : '--');
-      const cpsText = _mapVal;
-      // REC tečka vlevo od CPS — bliká každých 500ms
-      const recVisible = logActive && isConnected && lastLat !== null;
       if (recVisible) {
         const blinkOn = Math.floor(Date.now() / 500) % 2 === 0;
         if (blinkOn) {
@@ -3612,9 +3665,11 @@ function drawMapGraph() {
           ctx.shadowBlur = 0;
         }
         ctx.fillStyle = mapGraphLineColor;
-        ctx.fillText(cpsText, 24, 30);
-      } else {
-        ctx.fillText(cpsText, 8, 30);
+      }
+      ctx.fillText(cpsText, _mgX, 30);
+      if (subText && H >= 46) {
+        ctx.font = 'bold 0.9rem Orbitron, monospace';
+        ctx.fillText(subText, _mgX, 48);
       }
 
       // Čára grafu
@@ -4443,7 +4498,7 @@ function distM(a, b) {
     }
 function centerOnGPS() {
       if (lastLat !== null && lastLon !== null && leafletMap) {
-        leafletMap.setView([lastLat, lastLon], leafletMap.getZoom());
+        leafletMap.setView(_gpsViewCenter(lastLat, lastLon), leafletMap.getZoom());
         const canvas = document.getElementById('compass-canvas');
         if (!canvas) return;
         canvas.style.transition = 'box-shadow 0.1s';
@@ -4551,7 +4606,7 @@ function _cfApplyFix(lat, lon, acc, alt, androidBearing, androidSpeed, meta) {
         const now = Date.now();
         if (now - _cfLastFollowMs >= CF_FOLLOW_MIN_MS) {
           _cfLastFollowMs = now;
-          leafletMap.setView([lat, lon], leafletMap.getZoom(), { animate: true });
+          leafletMap.setView(_gpsViewCenter(lat, lon), leafletMap.getZoom(), { animate: true });
         }
 
         if (leafletMap.setBearing) {
@@ -4610,7 +4665,7 @@ function _cfApplyFix(lat, lon, acc, alt, androidBearing, androidSpeed, meta) {
         });
         posMarker = L.marker([lat, lon], { icon: _posIcon, pane: 'posPane', zIndexOffset: 1000 })
           .addTo(posLayer || leafletMap);
-        if (!_followPaused && !_mapUserInteracted) leafletMap.setView([lat, lon], 15);
+        if (!_followPaused && !_mapUserInteracted) leafletMap.setView(_gpsViewCenter(lat, lon, 15), 15);
       } else {
         posMarker.setLatLng([lat, lon]);
       }
@@ -11364,7 +11419,7 @@ function initMap() {
           // Vrátit graf na původní pozici
           applyMapGraphTop();
         }
-        setTimeout(() => { leafletMap.invalidateSize(); drawMapGraph(); }, 150);
+        setTimeout(() => { leafletMap.invalidateSize(); drawMapGraph(); recenterGpsAfterGraphChange(); }, 150);
       };
 
       // Touch long press přes overlay element nad mapou
