@@ -2493,6 +2493,7 @@ function cycleSoundMode() {
       const rowFreq = document.getElementById('row-freq');
       const rowSens = document.getElementById('row-sens');
       lsSet('snd_mode', soundMode);
+      _profileSave(_cfDetCode());
 
       if (soundMode === 0) {
         btn.className = 'off';
@@ -2529,6 +2530,7 @@ function updateSoundParams() {
       lsSet('snd_freq', sndFreqBase);
       lsSet('snd_sens', sndSens);
       lsSet('snd_vol', sndVol);
+      _profileSave(_cfDetCode());
       if (toneGain) toneGain.gain.setTargetAtTime(sndVol * 0.3, audioCtx.currentTime, 0.05);
       if (soundMode === 1 && lastCps > 0) scheduleClicks(lastCps);
       if (soundMode === 2) updateToneFreq(lastCps);
@@ -2671,6 +2673,9 @@ window.onCurieConnected = function(typ, dname) {
       history = []; historyT = []; cpsBuffer = []; avgBuffer = []; lastUpdate = 0;
       measResetData();
       _lastPacketTs = 0; _intervalSamples = []; _packetInterval = 500;
+      // Zpoždění grafu začít od rozteče, ne od minima — jinak prvních ~15 s seká
+      _graphInts = []; _graphLastPush = 0;
+      _graphDelayMs = Math.max(300, Math.min(2000, _packetInterval * GRAPH_DELAY_K));
       // Reset µSv/h stavu při každém připojení
       lastRate = 0; lastRateTs = 0; deviceHasRate = false; displayUsv = false;
       lsSet('display_usv', 'false');
@@ -2682,6 +2687,9 @@ window.onCurieConnected = function(typ, dname) {
       // RadPro USB → RATE= je µSv/h, ale detekce přes DEVICE= v parseLine (connTyp=USB)
       _rateIsUsv = ['raysid','dozik','rn_ble','rn487'].some(n => _devForRate.startsWith(n))
                    || connTyp === 'USB';  // RadPro USB vždy µSv/h
+      // Profil podle typu detektoru — musí být před restoreSoundAfterConnect(),
+      // aby se zvuk rozjel už podle načteného režimu
+      _profileLoad(_cfDetCode());
       updateAvgDisplay();
       // FIX: Obnovení zvuku po reconnectu
       restoreSoundAfterConnect();
@@ -2910,6 +2918,18 @@ function parseLine(line) {
         lastRate = 0;
         deviceHasRate = false;
         displayUsv = displayUsv && calActive();
+      }
+
+      // Jednotka z profilu — při připojení ještě nejsou data, takže teprve teď
+      if (_profileUsvWish !== null) {
+        if (!_profileUsvWish || Date.now() - _profileUsvWishTs > PROFILE_USV_WAIT_MS) {
+          _profileUsvWish = null;
+        } else if (!displayUsv) {
+          toggleDisplayMode();
+          if (displayUsv) _profileUsvWish = null;
+        } else {
+          _profileUsvWish = null;
+        }
       }
 
       if (soundMode === 1) scheduleClicks(cps);
@@ -3328,6 +3348,7 @@ function toggleDisplayMode() {
       if (displayUsv && !hasCps) return;  // chceme přepnout na CPS ale není
       displayUsv = !displayUsv;
       lsSet('display_usv', displayUsv);
+      _profileSave(_cfDetCode());
       if (navigator.vibrate) navigator.vibrate(50);
       // Reset grafu
       history = []; historyT = []; cpsBuffer = []; avgBuffer = [];
@@ -4579,7 +4600,7 @@ function _cfApplyFix(lat, lon, acc, alt, androidBearing, androidSpeed, meta) {
         const _q    = (meta && meta.q !== undefined && meta.q !== null) ? meta.q : '';
         const _hacc = (meta && meta.hacc >= 0) ? meta.hacc.toFixed(1) : (acc >= 0 ? acc.toFixed(1) : '');
         const _rateSnap = lastRate > 0 ? fmtVal(lastRate) : '';
-        _cfLogPush(`${localTimestamp()},${lat.toFixed(6)},${lon.toFixed(6)},${Math.round(lastCps)},,,,${_rateSnap},0,${(meta && meta.src) || 'P'},${_q},${_hacc}\n`);
+        _cfLogPush(`${localTimestamp()},${lat.toFixed(6)},${lon.toFixed(6)},${Math.round(lastCps)},,,,${_rateSnap},0,${(meta && meta.src) || 'P'},${_q},${_hacc},${_cfDetCode()}\n`);
       }
 
       // Bez vzorků detektoru (1 Hz zařízení, starý režim) — bod trasy přímo z GPS
@@ -4800,26 +4821,36 @@ function updateGraphTimeSettings() {
       if (a) graphAvgS    = parseInt(a.value) || graphAvgS;
       lsSet('graph_window_s', graphWindowS);
       lsSet('graph_avg_s',    graphAvgS);
+      _profileSave(_cfDetCode());
       const wv = document.getElementById('graph-window-val'); if (wv) wv.textContent = graphWindowS + ' s';
       const av = document.getElementById('graph-avg-val');    if (av) av.textContent = graphAvgS + ' s';
       drawGraph();
       drawMapGraph();
       if (bigMode) drawBigGraph();
     }
-// Graf se kreslí s malým zpožděním (_graphDelayMs ≈ 2,5× interval mezi body), takže nový
-// bod vznikne až za pravým okrajem a do grafu plynule najede — žádné doskakování na začátku.
+// Graf se kreslí s malým zpožděním (_graphDelayMs), takže nový bod vznikne až za pravým
+// okrajem a do grafu plynule najede — žádné doskakování. Rozhoduje NEJDELŠÍ z posledních
+// rozestupů, ne jejich průměr: při nepravidelném příchodu by zpoždění podle průměru nechalo
+// pravý okraj vyschnout a křivka by se sekala. Nahoru se dosazuje rychle (sekání hned zmizí),
+// dolů pomalu (rychlost posuvu se necuká).
+    const GRAPH_DELAY_K  = 1.2;
+    const GRAPH_INT_KEEP = 8;
     let _graphDelayMs   = 600;
     let _graphLastPush  = 0;
-    let _graphIntEma    = 250;
+    let _graphInts      = [];
 function _graphOnPush() {
       const now = Date.now();
       if (_graphLastPush) {
         const dt = now - _graphLastPush;
-        if (dt >= 0 && dt <= 3000) _graphIntEma += (dt - _graphIntEma) * 0.1;
+        if (dt >= 0 && dt <= 3000) {
+          _graphInts.push(dt);
+          if (_graphInts.length > GRAPH_INT_KEEP) _graphInts.shift();
+        }
       }
       _graphLastPush = now;
-      const target = Math.max(300, Math.min(2000, _graphIntEma * 2.5));
-      _graphDelayMs += (target - _graphDelayMs) * 0.05;   // pomalá změna — bez cukání rychlosti
+      const base   = _graphInts.length ? Math.max(..._graphInts) : _packetInterval;
+      const target = Math.max(300, Math.min(2000, base * GRAPH_DELAY_K));
+      _graphDelayMs += (target - _graphDelayMs) * (target > _graphDelayMs ? 0.4 : 0.05);
       if (!_graphAnimRunning) { _graphAnimRunning = true; requestAnimationFrame(_graphAnimStep); }
     }
 function _graphAnimStep(ts) {
@@ -4861,7 +4892,7 @@ function _cfOnSample(cps, line, rxMs) {
           _cfDevPrevT = null; _cfDevOffs = [];          // restart detektoru / dlouhý výpadek
         }
         const gap = _cfDevPrevT !== null ? T - _cfDevPrevT : 0;
-        dt = (gap >= 50 && gap <= 450) ? gap : 200;
+        dt = (gap >= 50 && gap <= 1100) ? gap : _packetInterval;
         _cfDevPrevT = T;
         _cfDevOffs.push(rxMs - T);
         if (_cfDevOffs.length > 25) _cfDevOffs.shift();
@@ -4963,15 +4994,130 @@ function _cfFlushRows(force) {
         _cfWriteRow(r, p);
       }
     }
-// Řádek CSV v1.1: prvních 8 sloupců beze změny (v1), nové sloupce na konci.
+// ── PROFIL NASTAVENÍ PODLE TYPU DETEKTORU ───────────────────────────────
+// Nastavení, která závisí na přístroji, se drží zvlášť pro každý typ detektoru
+// (kód z _cfDetCode()) v klíči prof_<kód>. Při připojení se profil načte, při prvním
+// připojení daného typu se založí z toho, co je právě nastaveno. Globální klíče se
+// zapisují dál, takže bez připojeného zařízení se chová všechno jako dřív.
+// Kalibrace cal_* v profilu není — ta je už dnes klíčovaná jménem zařízení.
+    const PROFILE_KEYS = ['spec_min', 'spec_max', 'graph_window_s', 'graph_avg_s',
+                          'snd_mode', 'snd_vol', 'snd_freq', 'snd_sens', 'snd_divider'];
+    let _profileUsvWish   = null;   // přání profilu na µSv/h — uplatní se až přijdou data
+    let _profileUsvWishTs = 0;
+    let _profileApplying  = false;  // během dosazování se profil nepřepisuje
+const PROFILE_USV_WAIT_MS = 30000;
+
+function _profileSave(det) {
+      if (!det || _profileApplying) return;
+      const obj = {};
+      for (const k of PROFILE_KEYS) {
+        const v = lsGet(k, null);
+        if (v !== null && v !== undefined) obj[k] = String(v);
+      }
+      // Jednotka se bere z živé proměnné — globální klíč je při připojení nulován
+      obj.display_usv = displayUsv ? 'true' : 'false';
+      lsSet('prof_' + det, JSON.stringify(obj));
+    }
+function _profileLoad(det) {
+      if (!det) return;
+      let obj = null;
+      try { const raw = lsGet('prof_' + det, ''); obj = raw ? JSON.parse(raw) : null; }
+      catch(e) { obj = null; }
+      if (!obj) { _profileSave(det); return; }   // první připojení tohoto typu
+      for (const k of PROFILE_KEYS) {
+        if (obj[k] !== undefined && obj[k] !== null) lsSet(k, String(obj[k]));
+      }
+      // toggleDisplayMode() bez dat přepnutí odmítne, takže se jednotka uplatní
+      // až po prvním vzorku — viz parseLine
+      _profileUsvWish   = obj.display_usv === 'true';
+      _profileUsvWishTs = Date.now();
+      _profileApply();
+    }
+// Dosadit hodnoty z localStorage do živých proměnných a do ovládacích prvků
+function _profileApply() {
+      _profileApplying = true;
+      try {
+        // Škála barev trasy a heatu (CPS) — u každého detektoru jiná
+        loadSpectrum();
+        if (leafletMap && trackLayer && displayMode !== 'none') { redrawTrack(); redrawSavedTracks(); }
+        // Okna grafu
+        graphWindowS = parseInt(lsGet('graph_window_s', '12')) || 12;
+        graphAvgS    = parseInt(lsGet('graph_avg_s', '10'))    || 10;
+        const gw = document.getElementById('graph-window'); if (gw) gw.value = graphWindowS;
+        const ga = document.getElementById('graph-avg');    if (ga) ga.value = graphAvgS;
+        updateGraphTimeSettings();
+        // Zvuk — posuvníky a parametry; audio rozjede restoreSoundAfterConnect()
+        sndDivider  = parseInt(lsGet('snd_divider', '1'))  || 1;
+        sndFreqBase = parseInt(lsGet('snd_freq', '200'))   || 200;
+        sndSens     = parseInt(lsGet('snd_sens', '10'))    || 10;
+        sndVol      = parseFloat(lsGet('snd_vol', '0.7'));
+        if (isNaN(sndVol)) sndVol = 0.7;
+        const sd = document.getElementById('snd-divider'); if (sd) sd.value = sndDivider;
+        const sf = document.getElementById('snd-freq');    if (sf) sf.value = sndFreqBase;
+        const ss = document.getElementById('snd-sens');    if (ss) ss.value = sndSens;
+        const sv = document.getElementById('snd-vol');     if (sv) sv.value = Math.round(sndVol * 100);
+        soundMode = parseInt(lsGet('snd_mode', '0')) || 0;
+        _sndApplyModeUI();
+      } catch(e) { console.warn('_profileApply:', e); }
+      finally { _profileApplying = false; }
+    }
+// Vzhled přepínače zvuku podle soundMode — bez zasahování do audia
+function _sndApplyModeUI() {
+      const btn     = document.getElementById('btn-sound');
+      const rowDiv  = document.getElementById('row-divider');
+      const rowFreq = document.getElementById('row-freq');
+      const rowSens = document.getElementById('row-sens');
+      if (btn) {
+        const lbl = btn.querySelector('.snd-label');
+        if (soundMode === 0)      { btn.className = 'off';   if (lbl) lbl.textContent = T[LANG].snd_off; }
+        else if (soundMode === 1) { btn.className = 'click'; if (lbl) lbl.textContent = T[LANG].snd_click; }
+        else                      { btn.className = 'tone';  if (lbl) lbl.textContent = T[LANG].snd_tone; }
+      }
+      if (rowDiv)  rowDiv.style.display  = soundMode === 1 ? 'flex' : 'none';
+      if (rowFreq) rowFreq.style.display = soundMode === 2 ? 'flex' : 'none';
+      if (rowSens) rowSens.style.display = soundMode === 2 ? 'flex' : 'none';
+      updateSoundPanelVisibility();
+    }
+
+// Jméno připojeného zařízení pro hlavičku CSV a pro ROI bloky
+function _cfDevLabel() {
+      return ((_connType === 'USB' && deviceName) ? deviceName : (_savedBtDevice || deviceName || '')).trim();
+    }
+// Kód detektoru do záznamu. Patří do řádku, ne jen do hlavičky: po přepnutí nebo
+// znovupřipojení jiného zařízení za běhu logu by hlavička lhala.
+function _cfDetCode() {
+      if (_connType === 'USB') return 'RADPRO';
+      const n = _cfDevLabel().toUpperCase();
+      if (!n) return '';
+      if (n.includes('RADIACODE') || n.startsWith('RC-10')) return 'RC';
+      if (n.includes('RAYSID'))      return 'RAYSID';
+      if (n.includes('CURIEBT'))     return 'CFBT';
+      if (n.includes('CURIEFINDER')) return 'CF';
+      if (n.includes('KC761'))       return 'KC761';
+      if (n.includes('DOZIK'))       return 'DOZIK';
+      if (n.includes('RN_BLE') || n.includes('RN487')) return 'RN';
+      if (n.includes('FNIRSI') || n.includes('GC-01')) return 'RADPRO';
+      if (WIZ_RADPRO_NAMES.some(w => n.includes(w.toUpperCase()))) return 'RADPRO';
+      return n.replace(/[^A-Z0-9]+/g, '').substring(0, 10);
+    }
+// Jednotka sloupce rate: usv = µSv/h ze zařízení, cps = zařízení dávkový příkon neposílá
+function _cfRateUnit() {
+      return deviceHasRate ? 'usv' : 'cps';
+    }
+// Kadence vzorků detektoru [Hz] z naměřeného intervalu paketů (2 pro RadiaCode, 5 pro CF v2.5)
+function _cfRateHz() {
+      return _packetInterval > 0 ? Math.round(10000 / _packetInterval) / 10 : 0;
+    }
+// Řádek CSV v1.2: prvních 8 sloupců beze změny (v1), nové sloupce na konci.
 // gps: R = X20, P = mobil, I = dopočteno mezi fixy, 0 = bez polohy
+// det: kód detektoru, od kterého řádek je
 function _cfWriteRow(r, p) {
       const lat  = p ? p.lat.toFixed(6) : '';
       const lon  = p ? p.lon.toFixed(6) : '';
       const src  = p ? p.src : '0';
       const q    = (p && p.q !== undefined && p.q !== null) ? p.q : '';
       const hacc = (p && typeof p.hacc === 'number' && p.hacc >= 0) ? p.hacc.toFixed(1) : '';
-      _cfLogPush(`${_cfFmtTs(r.t)},${lat},${lon},${r.cps.toFixed(1)},,,,${r.rate},${r.n},${src},${q},${hacc}\n`);
+      _cfLogPush(`${_cfFmtTs(r.t)},${lat},${lon},${r.cps.toFixed(1)},,,,${r.rate},${r.n},${src},${q},${hacc},${_cfDetCode()}\n`);
     }
 function _cfLogPush(line) {
       if (!trackFilename) return;
@@ -5757,8 +5903,11 @@ function ulozitRAM() {
 function _doSaveRAM(name, continueLog) {
       const created = localTimestamp();
       const title   = name || 'RAM export';
-      const devLine = deviceName ? '# device=' + deviceName + '\n' : '';
-      const header  = '# CurieFinder CSV v1\n# title=' + title + '\n# created=' + created + '\n' + devLine + '\ntimestamp,lat,lon,cps,poi,label,icon,rate';
+      const devName = _cfDevLabel();
+      const devLine = devName ? '# device=' + devName + '\n' : '';
+      const header  = '# CurieFinder CSV v1\n# title=' + title + '\n# created=' + created + '\n' + devLine
+        + '# det=' + _cfDetCode() + '\n# unit=' + _cfRateUnit() + '\n# rate_hz=' + _cfRateHz() + '\n'
+        + '\ntimestamp,lat,lon,cps,poi,label,icon,rate';
       const lines   = trackPoints.map(p => `${p.ts},${p.lat.toFixed(6)},${p.lon.toFixed(6)},${Math.round(p.cps)},,`);
       const csv     = [header, ...lines].join('\n');
       const name2   = uniqueFilename(localFilename());
@@ -5864,18 +6013,22 @@ function _doStartLog() {
         // Hlavička v1 formátu s metadata
         if (IS_ANDROID && typeof AndroidSerial !== 'undefined') {
           const created = localTimestamp();
-          const devLine = deviceName ? '# device=' + deviceName + '\n' : '';
-          // v1.1: prvních 8 sloupců jako v1, nové na konci (starší čtečky je ignorují)
+          const devName = _cfDevLabel();
+          const devLine = devName ? '# device=' + devName + '\n' : '';
+          // v1.2: prvních 8 sloupců jako v1, nové na konci (starší čtečky je ignorují)
           // cps = průměr za 1 s, n = počet vzorků detektoru v sekundě,
           // gps = R (X20) / P (mobil) / I (dopočteno mezi fixy) / 0 (bez polohy),
-          // q = kvalita X20 (0–6), hacc = přesnost polohy [m]
+          // q = kvalita X20 (0–6), hacc = přesnost polohy [m], det = kód detektoru
           const header = '# CurieFinder CSV v1\n'
-            + '# format=v1.1\n'
+            + '# format=v1.2\n'
             + '# title=' + (logNote || '') + '\n'
             + '# created=' + created + '\n'
             + devLine
+            + '# det=' + _cfDetCode() + '\n'
+            + '# unit=' + _cfRateUnit() + '\n'
+            + '# rate_hz=' + _cfRateHz() + '\n'
             + '\n'
-            + 'timestamp,lat,lon,cps,poi,label,icon,rate,n,gps,q,hacc\n';
+            + 'timestamp,lat,lon,cps,poi,label,icon,rate,n,gps,q,hacc,det\n';
           AndroidSerial.saveCSV(header, trackFilename);
         }
         const btn = document.getElementById('btn-log');
@@ -6864,6 +7017,7 @@ function saveSpectrum() {
       lsSet('spec_min',    _specMin);
       lsSet('spec_max',    _specMax);
       lsSet('spec_colors', JSON.stringify(_specColors));
+      _profileSave(_cfDetCode());
       drawSpectrumPreview();
       drawSpecLegend();
       // Překreslit trasu až po 1s od posledního stisku (debounce)
@@ -7957,6 +8111,7 @@ function roiAppendTrackToData(data, filename) {
             sourceStart: firstTs,
             sourceFile: '',
             points: preparedPts.length,
+            det: _cfDetCode(),
             data: preparedPts
           });
         }
@@ -8111,7 +8266,7 @@ function roiAddCurrentTrackToAll(filenames) {
             data.blocks[existIdx].data.push(...preparedPts);
             data.blocks[existIdx].points = data.blocks[existIdx].data.length;
           } else {
-            const blk={name:'Aktuální trasa '+localTimestamp().substring(0,16),visible:true,sourceStart:firstTs,sourceFile:'',points:preparedPts.length,data:preparedPts};
+            const blk={name:'Aktuální trasa '+localTimestamp().substring(0,16),visible:true,sourceStart:firstTs,sourceFile:'',points:preparedPts.length,det:_cfDetCode(),data:preparedPts};
             data.blocks.push(blk);
           }
           roiSave(fn,data,data.blocks);
@@ -8938,7 +9093,7 @@ function roiParseHeader(text) {
         }
         if (line.startsWith('# [block]')) {
           inData = false;
-          currentBlock = { name: '', visible: true, sourceStart: '', mergedStarts: [], mergedFiles: [], points: 0, data: [] };
+          currentBlock = { name: '', visible: true, sourceStart: '', mergedStarts: [], mergedFiles: [], points: 0, det: '', data: [] };
           const nm = line.match(/name=([^\s]+)/);    if (nm) currentBlock.name = nm[1].replace(/_/g, ' ');
           const vm = line.match(/visible=([01])/);   if (vm) currentBlock.visible = vm[1] === '1';
           const sm = line.match(/source_start=(.*?)(?:\s+source_file=|\s+points=|$)/); if (sm) currentBlock.sourceStart = sm[1].trim();
@@ -8946,6 +9101,7 @@ function roiParseHeader(text) {
           const pm = line.match(/points=(\d+)/);     if (pm) currentBlock.points = parseInt(pm[1]);
           const msm = line.match(/merged_starts=(\S+)/); if (msm) currentBlock.mergedStarts = msm[1].split('|').map(s => s.replace('T', ' '));
           const mfm = line.match(/merged_files=(\S+)/);  if (mfm) currentBlock.mergedFiles  = mfm[1].split('|');
+          const dtm = line.match(/\sdet=(\S+)/);        if (dtm) currentBlock.det = dtm[1];
           blocks.push(currentBlock);
           continue;
         }
@@ -8989,6 +9145,7 @@ function roiSerialize(meta, blocks) {
         out += '# [block] name=' + safeName + ' visible=' + (blk.visible ? '1' : '0') + ' source_start=' + (blk.sourceStart || '') + ' source_file=' + (blk.sourceFile || '') + ' points=' + blk.data.length
           + (blk.mergedStarts && blk.mergedStarts.length ? ' merged_starts=' + blk.mergedStarts.map(s => s.replace(' ', 'T')).join('|') : '')
           + (blk.mergedFiles  && blk.mergedFiles.length  ? ' merged_files=' + blk.mergedFiles.join('|')   : '')
+          + (blk.det ? ' det=' + blk.det : '')
           + '\n';
         out += 'lat,lon,cps,timestamp\n';
         for (const p of blk.data) {
